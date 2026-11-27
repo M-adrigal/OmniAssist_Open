@@ -144,6 +144,9 @@
   }
   .card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; flex-wrap: wrap; gap: 8px; }
   .card-head h2 { font-size: 14.5px; font-weight: 650; }
+  .chart-tools { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .chart-tools .hidden { display: none; }
+  #chart-summary { font-variant-numeric: tabular-nums; }
   .legend { display: flex; gap: 14px; font-size: 12px; color: var(--text-2); }
   .legend span { display: inline-flex; align-items: center; gap: 5px; }
   .legend b { font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
@@ -152,7 +155,9 @@
   #chart .axis-text { fill: var(--text-3); font-size: 11px; }
   #chart .bar-in { fill: var(--bar-in); transition: opacity .15s; }
   #chart .bar-out { fill: var(--bar-out); transition: opacity .15s; }
+  #chart .bar-cache { fill: var(--cache); transition: opacity .15s; }
   #chart .bar:hover { opacity: .78; }
+  #chart g.clickable { cursor: pointer; }
   .tip {
     position: absolute; pointer-events: none; background: var(--text); color: var(--bg);
     font-size: 12px; padding: 7px 10px; border-radius: 6px; white-space: nowrap;
@@ -326,10 +331,14 @@
 
   <div class="card" id="chart-card">
     <div class="card-head">
-      <h2>每日消耗</h2>
-      <div class="legend">
-        <span><i class="dot in"></i>输入</span>
-        <span><i class="dot out"></i>输出</span>
+      <h2 id="chart-title">每日消耗</h2>
+      <div class="chart-tools">
+        <span class="scope-hint" id="chart-summary"></span>
+        <button class="link-btn hidden" id="btn-hourly-back">← 返回每日</button>
+        <div class="legend" id="chart-legend">
+          <span><i class="dot in"></i>输入</span>
+          <span><i class="dot out"></i>输出</span>
+        </div>
       </div>
     </div>
     <svg id="chart" viewBox="0 0 1000 260" preserveAspectRatio="none"></svg>

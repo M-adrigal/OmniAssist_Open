@@ -14,7 +14,7 @@ from server.models import ChatRequest
 from agent.intent_keywords import select_tools_by_intent
 from agent.model_gateway import ModelGateway, thinking_mode_to_flags
 from agent.logger import get_logger, set_context, clear_context
-from agent.parallel_executor import ParallelToolExecutor
+from agent.parallel_executor import ParallelToolExecutor, execute_gated
 from agent.loop_guard import new_loop_state, evaluate as _eval_loop_guard, _call_signature
 from server.user_tools import (
     ensure_user_tools as _ensure_user_tools,
@@ -99,12 +99,18 @@ def _classify_tool_calls(registry, tool_calls, session_id: str, user_id: int,
     for tc in tool_calls:
         _tname = tc["function"]["name"]
         _targs = json.loads(tc["function"]["arguments"])
-        if registry.blocks_during_stream(_tname):
-            _pending.append({"tc": tc, "name": _tname, "args": _targs,
+        # 模型看到的是**剥掉前缀的短名字**（`demo__write_note` / `fetch_prices`），
+        # 注册表里存的却是隔离用的键（`u12__demo__write_note`）。
+        # 拿短名字直接查 needs_approval 会查不到 → 一律当成 safe → **该审的跳过审批**。
+        # 所以先用注册表的解析函数换回键，再做风险判定；签名仍用短名字
+        # （同一个人在同一个会话里，短名字就是唯一身份，换了反而会让「批准过的」失效）。
+        _tkey = _resolve_tool_name(registry, _tname, user_id)
+        if registry.blocks_during_stream(_tkey):
+            _pending.append({"tc": tc, "name": _tname, "key": _tkey, "args": _targs,
                              "sig": _approval_signature(_tname, _targs),
                              "selfharm": True})
             continue
-        if registry.needs_approval(_tname, _targs):
+        if registry.needs_approval(_tkey, _targs):
             # 「同工具+同参数」本会话已批准过 → 不再重复打扰。
             # 批量场景（同一脚本逐个文件跑）用户批一次就够了；
             # 参数一变仍会询问，放行的只是用户批过的那个操作
@@ -115,7 +121,8 @@ def _classify_tool_calls(registry, tool_calls, session_id: str, user_id: int,
                     "approval_remembered", session_id=session_id,
                     user_id=user_id, tool=_tname, iteration=iteration)
             else:
-                _pending.append({"tc": tc, "name": _tname, "args": _targs, "sig": _asig})
+                _pending.append({"tc": tc, "name": _tname, "key": _tkey,
+                                 "args": _targs, "sig": _asig})
         else:
             _safe.append({"tc": tc, "name": _tname, "args": _targs})
     return _safe, _pending
@@ -442,6 +449,33 @@ def _collect_selected_skills(skill_registry, user_id: int, selected_skills: list
         if skill is None or name in disabled:
             continue
         chosen.append(skill)
+    return chosen
+
+
+def _collect_selected_agents(selected_agents: list) -> list:
+    """把用户勾选的智能体名收敛成白名单内的委派工具名。
+
+    关键点：绝不把前端传来的字符串直接拼进提示词。否则用户（或伪造请求）
+    可以注入任意指令。只有 AgentPool 里真实存在的 profile 才被接受。
+    """
+    if not selected_agents:
+        return []
+    try:
+        try:
+            from __main__ import get_agent_pool
+        except ImportError:
+            from server.main import get_agent_pool
+        pool = get_agent_pool()
+    except Exception:
+        return []
+    available = set(getattr(pool, "list_agents", lambda: [])())
+    chosen = []
+    for name in selected_agents[:5]:
+        if not isinstance(name, str):
+            continue
+        name = name.strip()
+        if name in available and name not in chosen:
+            chosen.append(name)
     return chosen
 
 
@@ -1335,7 +1369,8 @@ def _build_image_blocks(images: list) -> list:
 
 async def _stream_chat(message: str, session_id: str = None, web_search: str = "off",
                     user_id: int = None, public_id: str = None, show_thought: bool = False,
-                    selected_skills: list = None, uploaded_files: list = None):
+                    selected_skills: list = None, uploaded_files: list = None,
+                    selected_agents: list = None):
     # 文件输出隔离使用对外不透明 public_id；缺失时回退到整数 user_id（兼容旧调用）
     pub_id = public_id if public_id is not None else user_id
     set_context(user_id=user_id, session_id=session_id)
@@ -1372,6 +1407,12 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
     # 若在 try 内初始化，异常早于初始化点时 finally 会 NameError 而二次崩溃。
     all_tool_calls: list = []
     all_thoughts: list = []
+    # 文件基线必须在 try 外初始化：命令分支（/help、/reset）在调模型前就 return，
+    # finally 仍会访问它来 diff 新文件。放在 try 内会 UnboundLocalError，
+    # 表现为命令轮次抛异常、并被兜底存成「(本轮执行中断，未产生回复)」。
+    _output_baseline = set()
+    # 同上：命令轮次不进入迭代循环，finally 的审计仍要读 iteration。
+    iteration = -1
 
     try:
         if user_id is None:
@@ -1384,12 +1425,30 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
 
         if message.strip().startswith("/"):
             handled = False
+            _cmd_text = ""
             async for chunk in _handle_command(message, session_id, user_id):
                 if chunk is not None:
                     handled = True
                     yield chunk
+                    # 收集命令的真实回复（token 事件），落库用；
+                    # 否则 finally 会把它当成「异常中断」再存一条假回复。
+                    try:
+                        _evt = json.loads(chunk.split("data: ", 1)[1].strip())
+                        if _evt.get("type") == "token":
+                            _cmd_text += _evt.get("content") or ""
+                    except (ValueError, IndexError, KeyError, TypeError):
+                        pass
             if handled:
                 _done_sent = True  # _handle_command 已发送 done
+                # 命令轮次也要落助手消息（用户消息由外层线程单独保存）。
+                # 不标 _messages_saved 的话，finally 的兜底会误判为异常中断，
+                # 往会话里塞一条「(本轮执行中断，未产生回复)」——用户看到的就是这个。
+                if session_id and _cmd_text.strip():
+                    _save_assistant_message_immediate(
+                        session_id, _cmd_text.strip(), _cmd_text.strip(),
+                        user_id=user_id,
+                    )
+                _messages_saved = True
                 return
 
         llm, cfg = await _run_sync(_resolve_llm_client, user_id, session_id)
@@ -1422,13 +1481,13 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
         except Exception as _e:
             logger.warning(f"token 用量埋点初始化失败（不影响对话）: {_e}")
 
-        # 思考模式：关(off)/低(low)/高(high)。低=轻量思考且不展示（省 token）；
-        # 高=强思考并展示。display_thought 额外叠加本次请求的展示开关（body.show_thought）。
+        # 思考模式：关(off)/低(low)/高(high)/最高(max)。低=轻量思考且不展示（省 token）；
+        # 高的两档都展示。display_thought 额外叠加本次请求的展示开关（body.show_thought）。
         _mc_mode = cfg.get("thinking_mode", "low")
-        if _mc_mode not in ("off", "low", "high"):
+        if _mc_mode not in ("off", "low", "high", "max"):
             _mc_mode = "low"
         _thinking_enabled, _effort = thinking_mode_to_flags(_mc_mode)
-        _display_thought = (_mc_mode == "high") or bool(show_thought)
+        _display_thought = (_mc_mode in ("high", "max")) or bool(show_thought)
 
         gateway_cfg = gateway.build_params(_thinking_enabled, temperature=0, reasoning_effort=_effort)
         reasoning_field = gateway_cfg["reasoning_field"]
@@ -1443,8 +1502,16 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
             if messages:
                 compressed = await _run_sync(_compress_if_needed, messages, llm, cfg)
                 if len(compressed) < len(messages):
-                    _persist_messages(session_id, compressed, user_id=user_id)
-                    messages = compressed
+                    # 压缩前先把完整原文存档，再做替换 —— 摘要可以丢细节，原文不能丢。
+                    # 两步必须在同一个事务里（archive_session_messages 同时写两列），
+                    # 分开写会出现「换了 messages 但归档没成功」的丢数据窗口。
+                    from server.database import archive_session_messages
+                    if not archive_session_messages(session_id, messages, compressed):
+                        logger.warning(f"[COMPRESS] 原文归档失败，跳过本次压缩以免丢原文 (session={session_id})")
+                    else:
+                        messages = compressed
+                        store[session_id] = store.get(session_id, {})
+                        store[session_id]["messages"] = messages
             if session_id in store:
                 store[session_id]["messages"] = messages
             else:
@@ -1508,6 +1575,26 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
             "1. 当用户上传了文件（尤其是再次上传同名或新版本文档）并要求基于文件优化/生成新文档时，"
             "必须以「最新上传版本」的文件内容为准，忽略对话历史中基于旧版本文件得出的结论。\n"
             "2. 文件上下文注入时每个文件都带有「上传于 时间」与「最新/较早版本」标记，请优先参考标注为最新上传版本的内容。"
+        )
+
+        # MCP 相关（重要）：模型默认会用别家客户端的常识回答，那些常识在这里是错的。
+        # 只写会改变行为的部分：配置在哪、要不要重启、有没有现成工具可用。
+        system_prompt += (
+            "\n\nMCP 服务（重要）：\n"
+            "1. 本平台的 MCP 服务配在界面里的「MCP 服务」：逐条改用列表，整批改用里面的「配置清单」"
+            "（那是一份 JSON 视图，能整段复制出去）。它不在磁盘上的配置文件里，"
+            "改完下一句话就生效，**不需要重启服务，也不需要重启客户端**。"
+            "不要照搬别家客户端「改完重启」的说法。\n"
+            "2. 用户问「我接了哪些服务」「某个服务为什么用不了」时，用 mcp_list 工具查现状，不要凭印象回答。\n"
+            "3. 用户给了一个 MCP 地址或一行命令、想知道能提供什么时，用 mcp_probe 工具先探一次，"
+            "按真实返回回答（有哪些工具、要不要密钥）。探不通就如实说卡在哪一步。\n"
+            "4. 要替用户建一条记录时用 mcp_add 工具：它建出来是**关闭**的，密钥也只能用户本人在界面里填，"
+            "你不要索取密钥、也不要代替用户填写。\n"
+            "5. 读到「本地命令型 / stdio」的服务说明时：这类服务本平台直接支持，把那一行命令填进去就行，"
+            "不需要装桥接层、不需要另外起一个 HTTP 服务。\n"
+            "6. 用户想「导出配置」「搬到别的客户端」「一次改好几个服务」时，告诉他用「配置清单」："
+            "点「复制」拿到的那份是标准格式，粘到 Claude Desktop / Cursor 就能用。"
+            "但那份里不含密钥，换个地方要各自重新填一次 —— 这是有意的，别建议他在清单里放密钥。\n"
         )
 
         if web_search == "off":
@@ -1680,6 +1767,21 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                     f"用户显式指定技能 (user={user_id}): {[_sk.name for _sk in _chosen]}"
                 )
 
+        # 用户显式勾选的智能体：只把白名单内的名字写成「优先委派」，
+        # 不伪造工具调用、不替换主模型的编排权（否则会丢流式与审计）。
+        if selected_agents:
+            _agents = _collect_selected_agents(selected_agents)
+            if _agents:
+                system_prompt += (
+                    "\n\n【用户在本轮明确指定优先委派给以下智能体，"
+                    "请优先调用对应的 delegate_<名称> 工具完成本轮任务，"
+                    "除非任务与它们完全无关】"
+                )
+                system_prompt += "".join(
+                    f"\n- {name}：调用 delegate_{name} 工具" for name in _agents
+                )
+                logger.info(f"用户显式指定智能体 (user={user_id}): {_agents}")
+
         chat_messages = [{"role": "system", "content": system_prompt}]
 
         # 【上下文边界】/reset 之前的消息保留在会话里，但不送模型（详见 _context_messages）
@@ -1714,11 +1816,33 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
             _get_disabled_skills(user_id), _sandbox_pool_ref,
             llm,
         )
+        # MCP 工具同理：启动时不知道是谁在用，这里按当前用户对账一次
+        # （纯库读 + 注册表操作，不联网；需要新清单时由面板的「测试」按钮拉）。
+        try:
+            from server.mcp_tools import ensure_mcp_tools as _ensure_mcp_tools
+            await _run_sync(_ensure_mcp_tools, registry, user_id)
+        except Exception as e:
+            logger.warning(f"MCP 工具同步失败（不影响本轮对话）: {e}")
         _all_specs = await _run_sync(
             _filter_disabled_tools, registry.get_all_openai_specs(), user_id,
             skill_registry, web_search == "off"
         )
         tool_specs = await _run_sync(select_tools_by_intent, message, _all_specs, user_id)
+
+        # 【上下文用量快照】此刻 chat_messages 与 tool_specs 都是本轮真实要发给模型的内容，
+        # 在这一刻量最准（system 里含技能/记忆/文档索引、消息已被 /reset 与压缩裁过）。
+        # 只写请求级内存，不落库 —— 它是「最近一次请求长什么样」的快照。
+        try:
+            from server.context_usage import record_context_usage
+            from agent.agent import SimpleAgent as _SA
+            record_context_usage(
+                session_id or "", chat_messages, tool_specs,
+                context_limit=_SA._parse_context_limit(cfg.get("context_limit", "")),
+                model=cfg.get("model_name", "") or llm.model,
+            )
+        except Exception as _cue:
+            logger.debug(f"上下文用量快照记录失败（不影响对话）: {_cue}")
+
         # 最大迭代次数：优先读取模型配置（个人 > 全局），未配置则用默认 10
         # 复用本次请求已解析出的 cfg，避免为同一份配置再查一次库（多一次 join 开销）
         try:
@@ -1875,7 +1999,12 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                     if _llm_attempts <= 1:
                         yield f"data: {json.dumps({'type': 'status', 'content': '模型调用异常，正在重试...'})}\n\n"
                         continue  # 重试当前迭代（应对网络抖动 / 临时上游错误）
-                    yield f"data: {json.dumps({'type': 'error', 'content': f'模型调用失败: {str(e)[:200]}'})}\n\n"
+                    try:
+                        from agent.llm import describe_llm_error
+                        _msg = describe_llm_error(e, getattr(llm, "_base_url", "") or "")
+                    except Exception:
+                        _msg = str(e)[:200]
+                    yield f"data: {json.dumps({'type': 'error', 'content': f'模型调用失败: {_msg}'})}\n\n"
                     return
 
                 if reasoning_field is None and _stream_buf.strip():
@@ -1975,8 +2104,8 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                             "item_id": p["tc"].get("id", ""),
                             "tool": p["name"],
                             "args": _mask_tool_args(p["name"], p["args"]),
-                            "risk": registry.get_risk_level(p["name"]),
-                            "desc": registry.describe_tool_risk(p["name"], p["args"]),
+                            "risk": registry.get_risk_level(p.get("key") or p["name"]),
+                            "desc": registry.describe_tool_risk(p.get("key") or p["name"], p["args"]),
                         } for p in _pending]
                         audit_log("APPROVAL_SKIP", session=session_id, user=user_id,
                                    reason=_reason, tools=[i["tool"] for i in _items])
@@ -2008,8 +2137,8 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                             "item_id": p["tc"].get("id", ""),
                             "tool": p["name"],
                             "args": _mask_tool_args(p["name"], p["args"]),
-                            "risk": registry.get_risk_level(p["name"]),
-                            "desc": registry.describe_tool_risk(p["name"], p["args"]),
+                            "risk": registry.get_risk_level(p.get("key") or p["name"]),
+                            "desc": registry.describe_tool_risk(p.get("key") or p["name"], p["args"]),
                         } for p in _pending]
                         _gid, _ = approval_store.create(session_id, user_id, _items)
                         yield f"data: {json.dumps({'type': 'approval_required', 'group_id': _gid, 'session_id': session_id, 'items': _items}, ensure_ascii=False)}\n\n"
@@ -2040,7 +2169,7 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                         _approved_sigs = [
                             p["sig"] for p in _pending
                             if _decisions.get(p["tc"].get("id", "")) == "approve"
-                            and not registry.blocks_during_stream(p["name"])
+                            and not registry.blocks_during_stream(p.get("key") or p["name"])
                         ]
                         if _approved_sigs:
                             approval_store.remember_allowed(session_id, user_id, _approved_sigs)
@@ -2110,17 +2239,13 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                 elif len(_to_exec) == 1:
                     p = _to_exec[0]
                     try:
-                        result = await _run_sync(registry.execute, _resolve_tool_name(registry, p["name"], user_id), p["args"], user_id=user_id, public_id=pub_id, usage_sink=_usage_sink)
-                        if isinstance(result, dict):
-                            result_str = json.dumps(result, ensure_ascii=False)
-                        else:
-                            result_str = str(result)
-                        error = (
-                            result_str.startswith("Error")
-                            or result_str.startswith("[沙箱执行失败]")
-                            or result_str.startswith("[沙箱执行超时]")
-                            or result_str.startswith("[沙箱异常]")
-                            or result_str.startswith("[工具执行异常]")
+                        # 走 execute_gated 而不是 registry.execute：单工具同样要过
+                        # 全局/单用户额度闸门，否则「一次只发一个」就能绕过全部上限。
+                        # 异常与错误串的识别都在 execute_gated 内部完成。
+                        result_str, error = await _run_sync(
+                            execute_gated, registry,
+                            _resolve_tool_name(registry, p["name"], user_id), p["args"],
+                            user_id=user_id, public_id=pub_id, usage_sink=_usage_sink,
                         )
                     except Exception as e:
                         result_str = f"工具执行错误: {str(e)}"
@@ -2304,7 +2429,7 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
 async def _run_chat_background(task: SessionTask, message: str, session_id: str,
                                 web_search: str, user_id: int, show_thought: bool,
                                 public_id: str = None, selected_skills: list = None,
-                                uploaded_files: list = None):
+                                uploaded_files: list = None, selected_agents: list = None):
     """后台运行聊天任务：消费 _stream_chat 生成器，将事件放入 SessionTask 缓冲区。
 
     与客户端连接解耦 — 即使客户端断开，任务也继续运行直到完成。
@@ -2319,6 +2444,7 @@ async def _run_chat_background(task: SessionTask, message: str, session_id: str,
             public_id=public_id,
             selected_skills=selected_skills,
             uploaded_files=uploaded_files,
+            selected_agents=selected_agents,
         ):
             task.add_event(event)
     except asyncio.CancelledError:
@@ -2420,7 +2546,7 @@ async def chat_stream(body: ChatRequest, request: Request):
 
     # 启动后台 asyncio.Task（与客户端连接解耦）
     task._bg_task = asyncio.create_task(
-        _run_chat_background(task, body.message, body.session_id, body.web_search, user["db_id"], body.show_thought, public_id=user["public_id"], selected_skills=body.selected_skills, uploaded_files=body.uploaded_files)
+        _run_chat_background(task, body.message, body.session_id, body.web_search, user["db_id"], body.show_thought, public_id=user["public_id"], selected_skills=body.selected_skills, uploaded_files=body.uploaded_files, selected_agents=body.selected_agents)
     )
 
     # 返回 SSE 响应（订阅任务事件）

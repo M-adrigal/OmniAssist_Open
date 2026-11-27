@@ -73,6 +73,8 @@ async function sendMessage() {
   const input = $('#chat-input');
   const message = input.value.trim();
   if (!message) return;
+  // 发新消息就停朗读：否则上一条回答还在念，和新的流式输出抢注意力
+  ttsStop();
   // 只阻止在当前正在流式输出的 session 发送消息（允许在其他 session 发送）
   if (state.isStreaming && state.streamingSessionId === state.currentSessionId) {
     showToast('当前任务正在执行中，请等待完成或点击发送按钮暂停', 'warning');
@@ -94,17 +96,30 @@ async function sendMessage() {
   input.style.height = 'auto';
   hideCommandSuggestions();
 
+  // 草稿态（点了「新建对话」但还没说话）：直到这一刻才真正建会话。
+  // 标题先用这句话顶着，后端拿到第一轮问答后会归纳成 15 字以内的短标题，
+  // 侧栏随后由 _scheduleTitleRefresh 刷新过来。
   if (!state.currentSessionId) {
     try {
-      const s = await API.post('/api/sessions', { title: message.substring(0, 30) });
+      const s = await API.post('/api/sessions', { title: _titleFromMessage(message) });
+      // 必须在 appendMessage 之前：把草稿容器直接改挂到新 id，别新建第二个容器
+      _adoptDraftContainer(s.id);
       state.currentSessionId = s.id;
       refreshChatModelBadge();
+      // 草稿落库了：从这一刻起底部才显示 token 统计（新建会话时是空的）
+      tokenUsageRefresh(false);
       _saveCurrentSessionId();
       await loadSessions();
       updateChatTitle();
       refreshTrustState();
     } catch (e) {
       showToast('创建会话失败: ' + e.message, 'error');
+      // 输入框内容已经清空过一次，这里放回去 —— 否则用户敲的字随创建失败一起没了
+      if (!input.value.trim()) {
+        input.value = message;
+        // 重新派发 input：自动增高与命令补全都挂在它上面，只赋值高度不会跟上
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
       return;
     }
   }
@@ -147,12 +162,22 @@ async function sendMessage() {
 // attachments：本轮上传的文件（含图片）。重新生成时没有"本轮上传"，传空数组即可
 // ——历史消息不记录原轮上传清单，全发就会回到"图片叠加上传"的老 bug。
 async function _runChatTurn(message, attachments = []) {
+  // 这一轮是不是该会话的第一轮 —— 决定结束时要不要等后端归纳出的标题。
+  // 判据是「容器里只有一条用户消息、还没有任何回答」：调用方已经把用户气泡插好了，
+  // 所以不能用「消息数为 0」。重新生成单轮会话也命中这条，标题确实会重新归纳。
+  const _box = getActiveContainer().element;
+  const _firstTurn = _box.querySelectorAll('.message.user').length === 1
+    && !_box.querySelector('.message.assistant');
   const stream = createAssistantContainer();
   _sessionFiles = new Map();  // 新一轮对话，清空会话文件映射
   state.isStreaming = true;
   state.streamingSessionId = state.currentSessionId;
   $('#btn-send').classList.add('streaming');
   $('#btn-send').title = '停止生成';
+  // 标题栏下的悬浮头像：一开跑就浮出来，之后的姿态由 SSE 事件接管
+  botAvatarFloatShow('thinking');
+  // 这一轮怎么结束的：finally 里据此决定是庆祝、示警还是直接收
+  let _turnEnd = 'done';
 
   abortController = new AbortController();
   const streamSessionId = state.currentSessionId;
@@ -175,8 +200,9 @@ async function _runChatTurn(message, attachments = []) {
         session_id: state.currentSessionId,
         message: message,
         web_search: state.webSearch,
-        show_thought: state.thinkingMode === 'high',
+        show_thought: thinkShowsContent(),
         selected_skills: state.selectedSkills || [],
+        selected_agents: state.selectedAgents || [],
         // 本轮新上传的文件名（发完清空）。后端据此只把本轮图片送入多模态，
         // 避免会话上传目录里历史图片被反复重发（叠加）。
         uploaded_files: (attachments || []).map(f => f.filename).filter(Boolean),
@@ -189,6 +215,7 @@ async function _runChatTurn(message, attachments = []) {
       showToast(err.detail || '该会话有正在执行的任务', 'warning');
       // 移除空的助手容器
       stream.container.remove();
+      _turnEnd = 'abort';   // 没开始跑，别给"完成"的庆祝动画
       return;
     }
 
@@ -201,6 +228,7 @@ async function _runChatTurn(message, attachments = []) {
 
     // 操作行等流结束才补：内容还在长的时候挂上去，会被每一帧顶一次位置
     if (stream.answerContent) {
+      ttsRememberText(stream.container, stream.answerContent);
       attachMsgActions(stream.container);
       syncMsgActions(stream.container.parentElement);
     }
@@ -221,21 +249,31 @@ async function _runChatTurn(message, attachments = []) {
       state.backgroundStreamSessionId = null;
     }
     await loadSessions();
+    if (_firstTurn) _scheduleTitleRefresh(streamSessionId);
     if (state.sessionContainers[streamSessionId]) {
       state.sessionContainers[streamSessionId].stream = null;
     }
   } catch (e) {
     if (e.name === 'AbortError') {
+      _turnEnd = 'abort';
       stream.answerEl.classList.remove('streaming-cursor');
       if (!stream.answerContent) {
         stream.answerEl.textContent = '(\u5df2\u505c\u6b62\u751f\u6210)';
       }
       return;
     }
+    _turnEnd = 'error';
     stream.answerEl.textContent = '\u8bf7\u6c42\u5931\u8d25: ' + e.message;
     stream.answerEl.classList.remove('streaming-cursor');
     showToast('\u53d1\u9001\u5931\u8d25: ' + e.message, 'error');
   } finally {
+    botAvatarFloatSettle(_turnEnd);
+    // 本轮已把上下文快照写进后端，刷新底部状态栏；只刷当前会话，后台任务不抢显示
+    if (state.currentSessionId === streamSessionId) {
+      ctxUsageRefresh();
+      // 本轮用量已落库，累计数字要跟着涨一次
+      tokenUsageRefresh(false);
+    }
     state.isStreaming = false;
     state.streamingSessionId = null;
     $('#btn-send').classList.remove('streaming');
@@ -250,6 +288,7 @@ let _regenerating = false;
 async function regenerateLastTurn() {
   const sid = state.currentSessionId;
   if (!sid || _regenerating) return;
+  ttsStop();
   if (state.isStreaming && state.streamingSessionId === sid) {
     showToast('正在生成中，请等待完成', 'warning');
     return;

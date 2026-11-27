@@ -21,6 +21,10 @@ const MSG_ACTIONS_HTML = `
       <svg class="ico-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V6.5A2.5 2.5 0 0 1 7.5 4H16"/></svg>
       <svg class="ico-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5 5L20 6.5"/></svg>
     </button>
+    <button type="button" class="msg-act" data-tts="1" title="朗读" aria-label="朗读">
+      <svg class="ico-speak" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5L6.5 9H3.5v6h3L11 19z"/><path d="M15 9.2a4 4 0 0 1 0 5.6"/><path d="M17.8 6.5a8 8 0 0 1 0 11"/></svg>
+      <svg class="ico-stop" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
+    </button>
   </div>`;
 
 const REGEN_BTN_HTML = `
@@ -44,6 +48,7 @@ function syncMsgActions(container) {
   const actions = last.querySelector('.msg-actions');
   if (!actions || actions.querySelector('[data-regenerate]')) return;
   actions.insertAdjacentHTML('beforeend', REGEN_BTN_HTML);
+  ttsSyncButtons(root);
 }
 
 // 流式回答的容器一开始没有操作行（内容还在长），收尾时才补上
@@ -51,6 +56,7 @@ function attachMsgActions(msgEl) {
   const body = msgEl && msgEl.querySelector('.message-body');
   if (!body || body.querySelector('.msg-actions')) return;
   body.insertAdjacentHTML('beforeend', MSG_ACTIONS_HTML);
+  ttsSyncButtons(msgEl);
 }
 
 // ===== 消息渲染 =====
@@ -201,10 +207,10 @@ function renderAttachmentChips(files) {
       // 说明行如果直接作为 .msg-attachments 的 flex 子项，会参与"最大内容宽度"
       // 计算，把气泡一路撑到 78%（右侧留白就是这么来的）。
       return `<span class="msg-attach-item">
-                <a class="msg-attach-thumb" href="${escapeHtml(url)}" target="_blank"
-                   rel="noopener" title="${escapeHtml(name)}（点击查看原图）">
-                  <img class="msg-attach-img" src="${escapeHtml(url)}" alt="${escapeHtml(name)}"
-                       data-name="${escapeHtml(name)}" loading="lazy">
+                <a class="msg-attach-thumb" href="${escapeAttr(url)}" target="_blank"
+                   rel="noopener" title="${escapeAttr(name)}（点击查看原图）">
+                  <img class="msg-attach-img" src="${escapeAttr(url)}" alt="${escapeAttr(name)}"
+                       data-name="${escapeAttr(name)}" loading="lazy">
                 </a>
               </span>`;
     }
@@ -230,6 +236,8 @@ function appendMessage(role, content, attachments, targetContainer) {
     </div>
   `;
   container.appendChild(div);
+  // 存原文供朗读提纯用：不能等点朗读时再去读 .answer-area（那是渲染后的，含代码块/URL）
+  if (role === 'assistant' && content) ttsRememberText(div, content);
   scrollToBottom();
   // 渲染完顺手校准"重新生成"挂在谁身上：最后一条若不是助手回答，上一个气泡的按钮要撤掉
   syncMsgActions(container);
@@ -326,7 +334,7 @@ function renderHistoryMessage(m, targetContainer) {
               <div class="search-info-item"><span class="search-label">关键词：</span>${escapeHtml(search.query || '')}</div>
             </div>
             <div class="search-results">${escapeHtml((search.results || '').length > 300 ? (search.results || '').substring(0, 300) + '...' : (search.results || ''))}</div>
-            ${(search.results || '').length > 300 ? `<button class="search-result-expand" data-full="${escapeHtml(search.results)}">展开全部</button>` : ''}
+            ${(search.results || '').length > 300 ? '<button class="search-result-expand">展开全部</button>' : ''}
           </div>
         </div>
       ` : ''}
@@ -350,7 +358,7 @@ function renderHistoryMessage(m, targetContainer) {
                 <div class="tool-item-result">
                   <span class="tool-item-label">结果：</span>
                   <span class="tool-result-text${t.error ? ' error' : ''}${t.skipped ? ' skipped' : ''}">${escapeHtml((t.result || '').length > 200 ? (t.result || '').substring(0, 200) + '...' : (t.result || ''))}</span>
-                  ${(t.result || '').length > 200 ? `<button class="tool-result-expand" data-full="${escapeHtml(t.result)}">展开全部</button>` : ''}
+                  ${(t.result || '').length > 200 ? `<button class="tool-result-expand" data-tool-idx="${i}">展开全部</button>` : ''}
                 </div>
               </div>
             `).join('')}
@@ -363,6 +371,8 @@ function renderHistoryMessage(m, targetContainer) {
     </div>
   `;
   container.appendChild(div);
+  // 历史消息同样存原文，朗读提纯要用
+  if (content) ttsRememberText(div, content);
   scrollToBottom();
   // 历史消息是逐条渲染的，每条都排一次刻度 —— scheduleMsgNavRefresh 合并到下一帧，不会 O(n²)
   scheduleMsgNavRefresh();
@@ -390,18 +400,7 @@ function renderHistoryMessage(m, targetContainer) {
     }
     const expandBtn = div.querySelector('.search-result-expand');
     if (expandBtn) {
-      expandBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const full = expandBtn.dataset.full;
-        const resultsEl = div.querySelector('.search-results');
-        if (expandBtn.textContent === '展开全部') {
-          resultsEl.textContent = full;
-          expandBtn.textContent = '收起';
-        } else {
-          resultsEl.textContent = full.substring(0, 300) + '...';
-          expandBtn.textContent = '展开全部';
-        }
-      });
+      bindExpandButton(expandBtn, div.querySelector('.search-results'), search.results || '', 300);
     }
   }
 
@@ -416,18 +415,8 @@ function renderHistoryMessage(m, targetContainer) {
       });
     }
     div.querySelectorAll('.tool-result-expand').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const full = btn.dataset.full;
-        const textEl = btn.previousElementSibling;
-        if (btn.textContent === '展开全部') {
-          textEl.textContent = full;
-          btn.textContent = '收起';
-        } else {
-          textEl.textContent = full.substring(0, 200) + '...';
-          btn.textContent = '展开全部';
-        }
-      });
+      const t = tools[Number(btn.dataset.toolIdx)] || {};
+      bindExpandButton(btn, btn.previousElementSibling, t.result || '', 200);
     });
   }
 
@@ -602,11 +591,22 @@ function renderContent(text) {
   const refSources = [];
   let html = escapeHtml(text);
 
-  // 提取「【标题】(URL)」形式的参考来源，替换为占位符，末尾统一渲染紧凑来源区
-  html = html.replace(/【([^】]+)】\s*\(((?:https?:)?\/\/[^\s)]+)\)/g, (_, title, url) => {
+  // 提取「【标题】(URL)」形式的参考来源，替换为占位符，末尾统一渲染可折叠来源区。
+  // 同一 URL 只留一条：模型常在不同段落反复引用同一页，不去重的话正文里标了 12 处，
+  // 末尾就堆 12 个同款 pill（看着像"来源很多"，其实只有三四个站点）。
+  // 编号复用，所以正文上标会出现 [1][3][1] 这种，是正确行为。
+  const refIdxByUrl = new Map();
+  const addRef = (title, url) => {
+    const abs = url.startsWith('//') ? 'https:' + url : url;
+    if (refIdxByUrl.has(abs)) return refIdxByUrl.get(abs);
     const n = refSources.length + 1;
-    refSources.push({ title: title.trim(), url: url.startsWith('//') ? 'https:' + url : url });
-    return `\x00RF${n}\x00`;
+    refSources.push({ title: title.trim(), url: abs });
+    refIdxByUrl.set(abs, n);
+    return n;
+  };
+
+  html = html.replace(/【([^】]+)】\s*\(((?:https?:)?\/\/[^\s)]+)\)/g, (_, title, url) => {
+    return `\x00RF${addRef(title, url)}\x00`;
   });
 
   // 兜底：提取 [标题](URL) 形式的参考来源（LLM 未遵循【】格式时的降级匹配）
@@ -615,9 +615,7 @@ function renderContent(text) {
   html = html.replace(/\[([^\]]+)\]\(((?:https?:)?\/\/[^\s)]+)\)/g, (_, title, url) => {
     const t = title.trim();
     if (t.length <= 8 && navPrefixes.test(t)) return _; // 短导航词，原样保留
-    const n = refSources.length + 1;
-    refSources.push({ title: t, url: url.startsWith('//') ? 'https:' + url : url });
-    return `\x00RF${n}\x00`;
+    return `\x00RF${addRef(t, url)}\x00`;
   });
 
   html = html.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => {
@@ -748,23 +746,34 @@ function renderContent(text) {
     return `<div class="code-block"><div class="code-block-header"><span class="code-block-lang">${block.lang}</span><button class="code-block-copy" onclick="copyCodeBlock(this)">复制</button></div><pre><code class="language-${block.lang}">${escapedCode}</code></pre></div>`;
   });
 
-  // 还原来源上标，并在末尾渲染紧凑来源卡片
-  html = html.replace(/\x00RF(\d+)\x00/g, (_, n) => `<sup class="ref-sup">[${n}]</sup>`);
+  // 还原来源上标（可点：跳到末尾对应那一条并展开来源区）
+  html = html.replace(/\x00RF(\d+)\x00/g, (_, n) => `<sup class="ref-sup" data-ref="${n}" onclick="jumpToRef(this)">[${n}]</sup>`);
 
+  // 来源区默认折叠成一行「来源 · N」。
+  // 平铺 pill 在来源多时会把回答尾部铺满彩色小块，正文读到这里本来就该结束了，
+  // 却被一片链接抢走注意力；需要溯源时点一下再展开。
   if (refSources.length) {
-    const palette = ['#1976d2', '#e53935', '#43a047', '#fb8c00', '#8e24aa', '#00897b', '#3949ab', '#d81b60'];
-    const pills = refSources.map((s, i) => {
-      const initial = (s.title.trim()[0] || '?').toUpperCase();
-      const color = palette[i % palette.length];
+    const items = refSources.map((s, i) => {
+      // s.title / s.url 来自已经过 escapeHtml 的文本，本身已是安全的 HTML 文本，
+      // 这里只需补上 escapeHtml 不管的双引号。再用 escapeAttr 会二次转义
+      // （&amp; 变成 &amp;amp;，标题里带 & 的站点名会显示成乱码）。
       const safeUrl = s.url.replace(/"/g, '&quot;');
       const safeTitle = s.title.replace(/"/g, '&quot;');
+      const host = refHostOf(s.url);
       return `<a class="ref-pill" href="${safeUrl}" target="_blank" rel="noopener noreferrer" title="${safeTitle}">`
-        + `<span class="ref-avatar" style="background:${color}">${initial}</span>`
+        + `<span class="ref-idx">${i + 1}</span>`
         + `<span class="ref-title">${s.title}</span>`
+        + (host ? `<span class="ref-host">${host}</span>` : '')
         + `<span class="ref-ext">↗</span>`
         + `</a>`;
     }).join('');
-    html += `\n<div class="ref-sources"><span class="ref-tag">来源</span>${pills}</div>`;
+    html += `\n<div class="ref-sources">`
+      + `<button class="ref-toggle" type="button" onclick="toggleRefSources(this)" aria-expanded="false">`
+      + `<span class="ref-toggle-label">来源 · ${refSources.length}</span>`
+      + `<svg class="ref-caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.6 4.6 6 8l3.4-3.4"/></svg>`
+      + `</button>`
+      + `<div class="ref-list">${items}</div>`
+      + `</div>`;
   }
 
   // 隐藏 document_output/.../文件名 完整路径：无论 LLM 是否在文本中泄露了
@@ -778,10 +787,77 @@ function renderContent(text) {
   return html;
 }
 
+// 来源 pill 右侧显示的站点域名：不带 www，取不到就整块不渲染。
+// 只显示标题时，同一站点的一堆页面看起来一模一样，分不出是"同一篇被引了三次"
+// 还是"三个不同站点"，域名是成本最低的区分手段。
+function refHostOf(url) {
+  try {
+    const host = new URL(url).hostname.replace(/^www\./i, '');
+    return host ? escapeHtml(host) : '';
+  } catch (e) {
+    return '';
+  }
+}
+
+// 来源区的展开/收起只有一个开关，状态放在容器 class 上（.open）。
+// 不用 <details>：流式输出时整个 .answer-area 会被 innerHTML 重建，
+// 原生 open 属性带不过去，而 class 可以在 04-stream.js 里重渲染后补回来。
+function setRefSourcesOpen(box, open) {
+  if (!box) return;
+  box.classList.toggle('open', !!open);
+  const btn = box.querySelector('.ref-toggle');
+  if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+function toggleRefSources(btn) {
+  const box = btn.closest('.ref-sources');
+  if (!box) return;
+  setRefSourcesOpen(box, !box.classList.contains('open'));
+  // 收起时把内部滚动位置复位，下次展开从第 1 条开始看
+  if (!box.classList.contains('open')) {
+    const list = box.querySelector('.ref-list');
+    if (list) list.scrollTop = 0;
+  }
+}
+
+// 正文里的 [1] 上标：展开来源区并高亮对应那一条。
+// 折叠之后这是最自然的入口 —— 读者刚看到「据 [3] 报道」，点 [3] 就该落到那一条，
+// 而不是让人自己去末尾数第 3 行。
+function jumpToRef(sup) {
+  const area = sup.closest('.answer-area') || sup.closest('.message-body');
+  if (!area) return;
+  const box = area.querySelector('.ref-sources');
+  if (!box) return;
+  const n = parseInt(sup.dataset.ref, 10);
+  const item = box.querySelectorAll('.ref-pill')[n - 1];
+  setRefSourcesOpen(box, true);
+  if (!item) return;
+  item.scrollIntoView({ block: 'nearest' });
+  item.classList.remove('ref-flash');
+  // 重新触发动画：同一个上标连点两次时，class 不摘掉就不会重放
+  void item.offsetWidth;
+  item.classList.add('ref-flash');
+  setTimeout(() => item.classList.remove('ref-flash'), 1300);
+}
+
 function escapeHtml(str) {
   const div = document.createElement('div');
   div.textContent = str;
   return div.innerHTML;
+}
+
+// 属性值专用转义：escapeHtml 走 innerHTML 序列化，**不会转义双引号**，
+// 拼进 `attr="${...}"` 时一个引号就能提前闭合属性，后面的内容会变成
+// 一堆莫名其妙的属性名。工具返回的 JSON 里全是引号，曾经导致
+// 「展开全部」的 data-full 只剩 `{`，点了没反应。
+// 凡是写进属性值的动态内容都必须用这个，不要用 escapeHtml。
+function escapeAttr(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function copyCodeBlock(btn) {

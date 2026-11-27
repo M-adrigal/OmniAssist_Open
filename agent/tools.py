@@ -3,6 +3,30 @@ import os
 import inspect
 
 
+def classify_skill_risk(script) -> tuple:
+    """根据技能执行模式与来源判定工具的审批风险。
+
+    这是风险分级的**唯一真相源**：主进程注册系统/用户技能、子 Agent 注册内部
+    工具都调用它。历史上它只活在 server/main.py 里，子 Agent 另走一套默认
+    safe 的注册路径 —— 同一个脚本在主对话里要审批、进了子 Agent 就静默执行，
+    这个落差正是 2026-11-27 补的洞。
+
+    Returns:
+        (risk_level, require_approval, risk_description)
+    """
+    mode = getattr(script, "execution_mode", "local_execution")
+    is_sys = getattr(script, "is_system", True)
+    if mode == "local_execution":
+        if is_sys:
+            return ("read", False, "系统技能：在沙箱中执行自定义代码（已隔离）")
+        return ("exec", True, "执行你自定义的 Python 代码（沙箱隔离，执行前需你确认）")
+    if mode == "http_request":
+        if is_sys:
+            return ("read", False, "系统技能：向外部接口发起请求")
+        return ("write", True, "向外部地址发起自定义请求（执行前需你确认）")
+    return ("safe", False, "")
+
+
 class ToolRegistry:
     """工具注册管理类，用于注册、管理和执行工具"""
 

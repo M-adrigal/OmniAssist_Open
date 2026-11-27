@@ -13,7 +13,7 @@
   border: none;
   padding: 10px 20px;
   border-radius: var(--radius);
-  font-size: 14px;
+  font-size: var(--fs-lg);
   font-weight: 500;
   cursor: pointer;
   transition: background var(--transition);
@@ -33,7 +33,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius);
   color: var(--text-secondary);
-  font-size: 14px;
+  font-size: var(--fs-lg);
   cursor: pointer;
   transition: all var(--transition);
 }
@@ -47,7 +47,7 @@
   background: none;
   border: none;
   color: var(--text-secondary);
-  font-size: 22px;
+  font-size: var(--fs-2xl);
   cursor: pointer;
   padding: 4px 8px;
   border-radius: 4px;
@@ -86,7 +86,7 @@
 
 .btn-sm {
   padding: 4px 10px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   border-radius: 4px;
   border: 1px solid var(--border);
   background: var(--bg-tertiary);

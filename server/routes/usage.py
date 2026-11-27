@@ -67,6 +67,22 @@ def usage_summary(request: Request,
     return data
 
 
+@router.get("/hourly")
+def usage_hourly(request: Request,
+                 day: str = Query(..., alias="date", max_length=10),
+                 all_users: int = 0):
+    """某一天按小时聚合，供柱状图点某天后下钻。
+
+    日期解析复用 _parse_range：格式错误 / 跨度超限都走同一套 400，
+    不会把脏字符串直接拼进 SQL。
+    """
+    user, scope_all = _resolve_scope(request, all_users)
+    s, e = _parse_range(1, day, day)
+    data = usage_store.summary_by_hour(user["db_id"], s, scope_all=scope_all)
+    data["scope"] = "all" if scope_all else "self"
+    return data
+
+
 @router.get("/sessions")
 def usage_sessions(request: Request,
                    start: str = None, end: str = None,
@@ -96,3 +112,41 @@ def usage_session_detail(session_id: str, request: Request, all_users: int = 0):
         user["db_id"], session_id, scope_all=scope_all
     )
     return {"session_id": session_id, "items": rows}
+
+
+@router.get("/session/{session_id}/summary")
+def usage_session_summary(session_id: str, request: Request, all_users: int = 0):
+    """单个会话的用量汇总（底部状态栏 chip）。
+
+    与逐次明细同源，但只做一次聚合查询；普通用户按 user_id 隔离，
+    拿别人的会话号查只会得到空账，不会泄漏数据。
+    """
+    user, scope_all = _resolve_scope(request, all_users)
+    data = usage_store.summary_by_session(
+        user["db_id"], session_id, scope_all=scope_all
+    )
+    return {"session_id": session_id, "total": data,
+            "scope": "all" if scope_all else "self"}
+
+
+@router.get("/orphan/{source}")
+def usage_orphan_detail(source: str, request: Request,
+                        owner: int = 0, all_users: int = 0):
+    """不属于任何会话的调用明细（形象生成、记忆整理等）。
+
+    单独一条路由，不让前端往 `/session/` 里塞空字符串：那会 404，
+    用户看到的是「加载失败：Not Found」——账单点不开等于没有账。
+
+    owner 是行的归属用户（管理员切「全平台」时才有值）。普通用户传别人的
+    owner 直接拒：明细里是逐次调用，跨用户看等于绕过归属校验。
+    """
+    user, scope_all = _resolve_scope(request, all_users)
+    me = int(user["db_id"])
+    oid = int(owner or 0)
+    if oid and oid != me and not scope_all:
+        raise HTTPException(status_code=403, detail="只能查看自己的调用明细")
+    src = (source or "")[:32]
+    rows = usage_store.session_detail(
+        oid or me, None, scope_all=False, source=src
+    )
+    return {"session_id": None, "source": src, "items": rows}

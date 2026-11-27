@@ -99,7 +99,7 @@ function refreshMsgNav() {
     const shown = items.slice(-MSG_NAV_MAX);
     const rows = shown.map((el, i) => {
       const idx = items.length - shown.length + i;
-      return `<button type="button" class="msg-nav-item" data-nav-idx="${idx}" title="${escapeHtml(_msgNavTitle(el))}">`
+      return `<button type="button" class="msg-nav-item" data-nav-idx="${idx}" title="${escapeAttr(_msgNavTitle(el))}">`
         + `<span class="msg-nav-title">${escapeHtml(_msgNavTitle(el))}</span>`
         + `<span class="msg-nav-dash"></span>`
         + `</button>`;
@@ -375,8 +375,17 @@ const NAV_VERTICAL_SLACK = 120;  // 纵向离开多少像素才算真的走了
    160ms 的判据是"停没停"：真实想用刻度条的人会在上面停住找位置，
    路过的人不会。这个时长也比人手的微抖动长（~100ms），不会漏掉真意图。 */
 const NAV_EXPAND_DELAY = 160;
+/* 退场淡出时长（毫秒）。到点才真正摘 .expanded 换回窄条。
+
+   收起分两段的原因见 19-msg-nav.css 的 .nav-closing 段：直接摘类会让
+   宽度 300 → 34 在一帧内完成，标题被瞬间裁掉，看不见任何淡出。
+   所以先加 .nav-closing（面板变透明，0.12s），再等这里 → 换几何。
+   这个值必须**大于** CSS 里的淡出时长，否则换几何时底色还剩一点，
+   会看到一下淡淡的"闪"。 */
+const NAV_EXIT_MS = 140;
 let _navHideTimer = null;
 let _navShowTimer = null;
+let _navCloseTimer = null;
 let _navPointerIn = false;
 /* 指针最近一次的纵坐标。展开时要用它换算"你指的是哪一条"——
    pointerenter 自带 clientY，但排队 160ms 期间指针可能还在移动，
@@ -398,6 +407,9 @@ function _expandMsgNav(immediate) {
   if (!nav || !nav.classList.contains('show')) return;
   _navPointerIn = true;
   clearTimeout(_navHideTimer);
+  /* 正在退场（.nav-closing 已加上、还没换几何）时指针又回来了：
+     撤销这次淡化，保持展开 —— 否则会眼看着面板淡没、再过一会儿才重新弹出。 */
+  _cancelMsgNavClose();
   if (nav.classList.contains('expanded')) return;
 
   /* 已经在展开状态就不用再排队；否则延迟确认意图。
@@ -428,6 +440,7 @@ function _expandMsgNav(immediate) {
 function _openMsgNavPanel() {
   const nav = _msgNavEl;
   if (!nav) return;
+  _cancelMsgNavClose();
 
   const items = nav.querySelectorAll('.msg-nav-item');
   const n = items.length;
@@ -560,20 +573,48 @@ function _collapseMsgNavSoon() {
   _navHideTimer = setTimeout(() => {
     if (!_msgNavEl) return;
     _navPointerIn = false;
-    _msgNavEl.classList.remove('expanded');
+    _closeMsgNavPanel();
+  }, NAV_HIDE_DELAY);
+}
+
+/**
+ * 收起面板：先让面板淡出（.nav-closing），淡完再换回窄条几何。
+ *
+ * 为什么不能一步摘掉 .expanded：宽度 300 → 34 在一帧内完成，标题被瞬间
+ * 裁掉，底色/阴影的 0.16s 淡出一次都来不及画 —— 用户看到的是"啪一下没了"。
+ * 实测收起瞬间几何从 300×430 直接变成 34×440，中间没有过渡帧。
+ *
+ * 分两段之后换几何发生在画面已经透明之后，塌陷看不见。
+ * 幂等：重复调用（document pointermove 会不停地要求收起）只保留一次淡化。
+ */
+function _closeMsgNavPanel() {
+  const nav = _msgNavEl;
+  if (!nav || !nav.classList.contains('expanded')) return;
+  if (nav.classList.contains('nav-closing')) return;   // 已在退场，别重启动画
+  nav.classList.add('nav-closing');
+  clearTimeout(_navCloseTimer);
+  _navCloseTimer = setTimeout(() => {
+    nav.classList.remove('nav-closing', 'expanded');
     /* 收起时必须把面板里滚过的 scrollTop 清零。
        这是「翻页有些问题」的根因：overflow:hidden 不重置滚动位置，
        面板里滚了 317px 之后收起，静止态窗口是 overflow:hidden 的滚动容器，
        **同一份 scrollTop 会继续把内容往上顶**，于是 transform 位移
        算的是第 6 行开头、实际看到的是第 13 行 —— 两套位移叠加，翻页全乱。
        transform 是声明式的、scrollTop 是残留状态，两者必须只有一个生效。 */
-    _msgNavEl.scrollTop = 0;
+    nav.scrollTop = 0;
     /* 面板纵向让位也清零，让下一次展开从"垂直居中"这个已知基准起算。
        不依赖"静止态下它没被消费"这种前提 —— 一旦以后有人把它挪到
        基础类上（比如想让刻度条也跟随），残留值就会把整列顶歪。 */
-    _msgNavEl.style.setProperty('--nav-panel-shift', '0px');
+    nav.style.setProperty('--nav-panel-shift', '0px');
     _syncNavWindow();
-  }, NAV_HIDE_DELAY);
+  }, NAV_EXIT_MS);
+}
+
+/** 撤销进行中的退场（指针又回来了）。没有退场时是空操作。 */
+function _cancelMsgNavClose() {
+  clearTimeout(_navCloseTimer);
+  _navCloseTimer = null;
+  if (_msgNavEl) _msgNavEl.classList.remove('nav-closing');
 }
 
 /** 指针是否还在「窄条 + 面板」这块热区里（纵向带余量） */
@@ -624,6 +665,9 @@ function initMsgNav() {
       && Math.abs(e.clientY - _navLeaveY) <= NAV_BOUNCE_PX;
     _navLeaveX = null;
     _navLeaveY = null;
+    /* 不管走哪条分支，指针回到热区就意味着"别收"：撤销可能正在跑的退场。
+       这一步放在 bouncedBack 分支之前 —— 那个分支是直接 return 的。 */
+    _cancelMsgNavClose();
 
     _navLastPointerY = e.clientY;
     _navLastPointerX = e.clientX;
@@ -696,8 +740,9 @@ function initMsgNav() {
       _navPointerIn = false;
       clearTimeout(_navShowTimer);
       _navShowTimer = null;
+      _cancelMsgNavClose();       // Esc 是明确中断：不走淡出，立刻收
       _msgNavEl.classList.remove('expanded');
-      _msgNavEl.scrollTop = 0;   // 同 _collapseMsgNavSoon：清掉面板残留位移
+      _msgNavEl.scrollTop = 0;   // 同 _closeMsgNavPanel：清掉面板残留位移
       _msgNavEl.style.setProperty('--nav-panel-shift', '0px');
       _syncNavWindow();
       _msgNavEl.blur();

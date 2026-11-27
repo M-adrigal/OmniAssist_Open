@@ -14,7 +14,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius);
   color: var(--text-primary);
-  font-size: 14px;
+  font-size: var(--fs-lg);
   outline: none;
   cursor: pointer;
   transition: border-color var(--transition);
@@ -50,7 +50,7 @@
   color: var(--text-muted);
   cursor: pointer;
   padding: 6px 8px;
-  font-size: 14px;
+  font-size: var(--fs-lg);
   line-height: 1;
   transition: color var(--transition);
 }
@@ -66,12 +66,12 @@
 }
 
 .confirm-body .confirm-icon {
-  font-size: 40px;
+  font-size: var(--fs-icon-xl);
   margin-bottom: 12px;
 }
 
 .confirm-body .confirm-text {
-  font-size: 14px;
+  font-size: var(--fs-lg);
   color: var(--text-secondary);
   line-height: 1.6;
 }
@@ -93,7 +93,7 @@
   border: 1px solid var(--border);
   padding: 10px 20px;
   border-radius: var(--radius);
-  font-size: 14px;
+  font-size: var(--fs-lg);
   font-weight: 500;
   cursor: pointer;
   transition: all var(--transition);
@@ -111,7 +111,7 @@
   border: none;
   padding: 10px 20px;
   border-radius: var(--radius);
-  font-size: 14px;
+  font-size: var(--fs-lg);
   font-weight: 500;
   cursor: pointer;
   transition: background var(--transition);
@@ -133,7 +133,7 @@
   width: 220px;
   height: 36px;
   padding: 0 12px;
-  font-size: 13px;
+  font-size: var(--fs-base);
   background: var(--surface-dialog);
   border: 1px solid var(--line-strong);
   border-radius: 9px;
@@ -149,7 +149,7 @@
 
 .btn-sm-height {
   padding: 7px 16px;
-  font-size: 13px;
+  font-size: var(--fs-base);
   line-height: 1.4;
 }
 
@@ -160,7 +160,7 @@
   cursor: not-allowed;
 }
 
-/* ===== 搜索对话弹窗（外观沿用 .modal-content，这里只声明尺寸与内部布局） ===== */
+/* ===== 搜索对话弹窗（会话侧小窗：600 宽、72vh 高，只管尺寸与内部布局） ===== */
 .search-dialog-content {
   width: 600px;
   max-height: 72vh;
@@ -188,7 +188,7 @@
   border: none;
   outline: none;
   background: transparent;
-  font-size: 15px;
+  font-size: var(--fs-lg);
   color: var(--text-primary);
   padding: 4px 0;
 }
@@ -205,7 +205,7 @@
   border: none;
   background: transparent;
   color: var(--text-muted);
-  font-size: 20px;
+  font-size: var(--fs-2xl);
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -229,7 +229,7 @@
 .search-dialog-hint {
   text-align: center;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--fs-base);
   padding: 32px 0;
 }
 
@@ -265,7 +265,7 @@
 }
 
 .search-dialog-item .item-title {
-  font-size: 14px;
+  font-size: var(--fs-lg);
   font-weight: 500;
   color: var(--text-primary);
   white-space: nowrap;
@@ -274,7 +274,7 @@
 }
 
 .search-dialog-item .item-meta {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
   margin-top: 2px;
 }
@@ -293,7 +293,7 @@
 .search-dialog-empty {
   text-align: center;
   color: var(--text-muted);
-  font-size: 14px;
+  font-size: var(--fs-lg);
   padding: 24px 0;
 }
 

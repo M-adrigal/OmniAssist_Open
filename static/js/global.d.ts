@@ -58,3 +58,35 @@ interface EventTarget {
   naturalWidth?: number;
   naturalHeight?: number;
 }
+
+interface Window {
+  /**
+   * 底景视频清单，由 static/js/weather-video-manifest.js 挂上来。
+   * 脚本缺失（素材没构建过）时是 undefined，页面按设计退回渐变底。
+   */
+  WEATHER_VIDEO_MANIFEST?: {
+    baseLuma?: number;
+    /** w/h 是产物实际分辨率，供测试断言「没有退回 720p」，运行时不读。 */
+    clips?: Record<string, { luma: number; w: number; h: number;
+                             src: string; poster: string }>;
+  };
+  /**
+   * open-bot-avatar 引擎，由 static/vendor/open-bot-avatar/ 下的 IIFE 挂上来。
+   * 文件缺失（离线、被拦）时是 undefined，欢迎页退回静态 logo。
+   */
+  OpenBotAvatar?: {
+    getExample?: (id: string) => any;
+    /** 内置预设，形象面板按它渲染预设网格（id / name / body / eyes） */
+    examples?: any[];
+    /** 0.5 起材质是值而不是字符串名；传字符串会静默画成平涂 */
+    fluffy?: unknown;
+    glass?: unknown;
+    mountAvatar?: (host: Element, options: Record<string, unknown>) => {
+      update?: (options: Record<string, unknown>) => void;
+      destroy?: () => void;
+    };
+    /** 引擎自己的几何校验：服务端只查结构与越界，最终以它为准 */
+    validateAvatar?: (def: unknown) =>
+      { ok: true; value: any } | { ok: false; errors: string[] };
+  };
+}

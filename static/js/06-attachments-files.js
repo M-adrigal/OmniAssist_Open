@@ -15,34 +15,100 @@ function getFileChipIcon(fileType) {
   return `<span class="chip-icon ${cls}">${UPLOAD_FILE_ICONS[fileType] || 'F'}</span>`;
 }
 
+// chip 行占的是文本框预留的空白。出现/消失时要重算文本框高度：
+// 输入事件写过 inline height，只改 CSS min-height 不会生效，输入卡照样长高，
+// 欢迎页的 logo 与形象就会跟着跳。
+function syncComposerForChips() {
+  const wrap = $('#chat-input-container');
+  const chips = $('#file-chips');
+  if (!wrap || !chips) return;
+  wrap.classList.toggle('has-chips', !chips.classList.contains('hidden'));
+  const input = $('#chat-input');
+  if (!input) return;
+  input.style.height = 'auto';
+  input.style.height = Math.min(input.scrollHeight, 200) + 'px';
+}
+
+// 输入框内部：图片/文件/技能共用一行；智能体单独放在工具栏「请求批准」后面。
+// 两处都带 × 关闭，且都从这里统一渲染，避免模板各写一份导致样式漂移。
 function renderFileChips() {
   const container = $('#file-chips');
-  if (!state.attachedFiles || state.attachedFiles.length === 0) {
+  const agentBox = $('#agent-chips');
+  if (!container) return;
+  const files = state.attachedFiles || [];
+  const skills = state.selectedSkills || [];
+  const agents = state.selectedAgents || [];
+
+  // 智能体 chip 在工具栏里，不占输入框的 chip 槽位
+  if (agentBox) {
+    agentBox.innerHTML = agents.map((name, i) => `
+      <div class="pick-chip agent-chip" title="本轮优先委派给智能体：${escapeAttr(name)}">
+        <span class="chip-badge ${badgeColor(name)}">${escapeHtml(badgeInitial(name))}</span>
+        <span class="chip-name">${escapeHtml(name)}</span>
+        <button class="chip-remove" data-chip-kind="agent" data-idx="${i}" title="关闭智能体">&times;</button>
+      </div>`).join('');
+    agentBox.classList.toggle('hidden', agents.length === 0);
+  }
+
+  if (!files.length && !skills.length) {
     container.classList.add('hidden');
     container.innerHTML = '';
-    return;
+    syncComposerForChips();
+  } else {
+    container.classList.remove('hidden');
+    let html = '';
+    files.forEach((f, i) => {
+      html += `
+        <div class="file-chip" title="${escapeAttr(f.summary || f.filename)}">
+          ${f.type === 'image'
+            ? `<img class="chip-thumb" src="/api/files/download?path=${encodeURIComponent(f.path)}&inline=true" alt="">`
+            : getFileChipIcon(f.type)}
+          <span class="chip-name">${escapeHtml(f.filename)}</span>
+          <button class="chip-remove" data-chip-kind="file" data-idx="${i}" title="移除文件">&times;</button>
+        </div>`;
+    });
+    skills.forEach((name, i) => {
+      html += `
+        <div class="pick-chip skill-chip" title="本轮显式使用技能：${escapeAttr(name)}">
+          <svg class="pick-chip-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l2.4 4.9 5.4.8-3.9 3.8.9 5.4-4.8-2.5-4.8 2.5.9-5.4L4.2 7.7l5.4-.8z"/></svg>
+          <span class="chip-name">${escapeHtml(name)}</span>
+          <button class="chip-remove" data-chip-kind="skill" data-idx="${i}" title="移除技能">&times;</button>
+        </div>`;
+    });
+    container.innerHTML = html;
+    syncComposerForChips();
   }
-  container.classList.remove('hidden');
-  container.innerHTML = state.attachedFiles.map((f, i) => `
-    <div class="file-chip" title="${escapeHtml(f.summary || f.filename)}">
-      ${f.type === 'image'
-        ? `<img class="chip-thumb" src="/api/files/download?path=${encodeURIComponent(f.path)}&inline=true" alt="">`
-        : getFileChipIcon(f.type)}
-      <span class="chip-name">${escapeHtml(f.filename)}</span>
-      <button class="chip-remove" data-idx="${i}" title="移除文件">&times;</button>
-    </div>
-  `).join('');
 
-  container.querySelectorAll('.chip-remove').forEach(btn => {
+  const removeButtons = [...container.querySelectorAll('.chip-remove'),
+                         ...(agentBox ? agentBox.querySelectorAll('.chip-remove') : [])];
+  removeButtons.forEach(btn => {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
       const idx = parseInt(btn.dataset.idx);
-      const file = state.attachedFiles[idx];
-      if (!file) return;
-      try {
-        await API.del(`/api/files/upload?session_id=${state.currentSessionId}&filename=${encodeURIComponent(file.filename)}`);
-      } catch (_) {}
-      state.attachedFiles.splice(idx, 1);
+      const kind = btn.dataset.chipKind;
+      if (kind === 'skill') {
+        const name = state.selectedSkills[idx];
+        state.selectedSkills.splice(idx, 1);
+        if (name) {
+          const row = document.querySelector(`#skill-panel-list .skill-row[data-kind="skill"][data-name="${CSS.escape(name)}"]`);
+          if (row) row.classList.remove('selected');
+        }
+      } else if (kind === 'agent') {
+        const name = state.selectedAgents[idx];
+        state.selectedAgents.splice(idx, 1);
+        // 同步二级面板里的勾选态（面板可能正开着）
+        if (name) {
+          const row = document.querySelector(`#skill-panel-list .skill-row[data-kind="agent"][data-name="${CSS.escape(name)}"]`);
+          if (row) row.classList.remove('selected');
+        }
+      } else {
+        const file = state.attachedFiles[idx];
+        if (!file) return;
+        try {
+          await API.del(`/api/files/upload?session_id=${state.currentSessionId}&filename=${encodeURIComponent(file.filename)}`);
+        } catch (_) {}
+        state.attachedFiles.splice(idx, 1);
+      }
       renderFileChips();
     });
   });
@@ -64,12 +130,17 @@ async function loadAttachedFiles() {
 }
 
 async function uploadFiles(fileList) {
+  // 草稿态先传文件：文件要落在某个会话的上传目录里，所以这里必须先建会话。
+  // 标题给个中性的「文件对话」，等用户真的发了第一句话，后端会归纳成主题。
   if (!state.currentSessionId) {
     try {
       const s = await API.post('/api/sessions', { title: '文件对话' });
+      _adoptDraftContainer(s.id);
       state.currentSessionId = s.id;
       refreshChatModelBadge();
+      _saveCurrentSessionId();
       await loadSessions();
+      updateChatTitle();
     } catch (e) {
       showToast('创建会话失败: ' + e.message, 'error');
       return;
@@ -173,7 +244,7 @@ function _populateCloudTypeFilter() {
   const prev = sel.value;
   const cats = [...new Set(_cloudFiles.map(f => f.category).filter(Boolean))].sort();
   sel.innerHTML = '<option value="">全部类型</option>' +
-    cats.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+    cats.map(c => `<option value="${escapeAttr(c)}">${escapeHtml(c)}</option>`).join('');
   sel.value = cats.includes(prev) ? prev : '';
 }
 
@@ -217,8 +288,8 @@ function renderCloudFiles(files) {
     const sizeStr = f.size < 1024 ? `${f.size}B` : f.size < 1024 * 1024 ? `${(f.size / 1024).toFixed(1)}KB` : `${(f.size / (1024 * 1024)).toFixed(1)}MB`;
     const iconCls = iconMap[f.ext] ? f.ext : 'text';
     const icon = iconMap[f.ext] || 'F';
-    const dpath = escapeHtml(f.path);
-    const dname = escapeHtml(f.name);
+    const dpath = escapeAttr(f.path);
+    const dname = escapeAttr(f.name);
     const ownerName = escapeHtml(f.owner_name || '我');
     // 来源徽标：用户上传（蓝）/ 平台生成（绿）
     const isUpload = f.source === 'upload';

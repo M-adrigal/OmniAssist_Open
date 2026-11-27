@@ -27,6 +27,8 @@ class ChatRequest(BaseModel):
     show_thought: bool = False
     # 用户在技能面板里显式勾选的技能名（本轮优先使用，覆盖自动匹配）
     selected_skills: list = []
+    # 用户显式勾选的子智能体名（本轮优先委派给它们，白名单校验见 chat.py）
+    selected_agents: list = []
     # 本轮新上传的文件名（发完即清）。图片只发本轮上传的 —— 会话上传目录是
     # 跨轮累积的，不限定就会把前几轮的图全部重发（叠加），既烧视觉 token
     # 又让模型分不清哪张图对应当前问题。文档文本仍走全目录（跨轮引用是特性）。
@@ -46,7 +48,7 @@ class ModelConfigUpdate(BaseModel):
     base_url: Optional[str] = None
     model_name: Optional[str] = None
     context_limit: Optional[str] = None
-    thinking_mode: Optional[str] = None  # off/low/high，控制思考强度与是否展示
+    thinking_mode: Optional[str] = None  # off/low/high/max，控制思考强度与是否展示
     max_iterations: Optional[int] = None
     temperature_mode: Optional[str] = None  # static/auto，温度策略
     temperature: Optional[float] = None  # 基准温度 0-2

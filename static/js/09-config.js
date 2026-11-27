@@ -127,7 +127,7 @@ async function loadMyModels() {
             <div class="cfg-item-ops">
               <button class="cfg-op" data-action="test-model" data-entry="${m.entry_id}">测试</button>
               <button class="cfg-op" data-action="edit-my-model" data-entry="${m.entry_id}">编辑</button>
-              <button class="cfg-op danger" data-action="del-my-model" data-entry="${m.entry_id}" data-name="${escapeHtml(m.display_name)}">删除</button>
+              <button class="cfg-op danger" data-action="del-my-model" data-entry="${m.entry_id}" data-name="${escapeAttr(m.display_name)}">删除</button>
             </div>
           </div>
         `).join('');
@@ -178,8 +178,8 @@ function renderMyProviders() {
           <div class="cfg-item-sub">${escapeHtml(p.base_url)}</div>
         </div>
         <div class="cfg-item-ops">
-          <button class="cfg-op" data-action="edit-my-provider" data-id="${p.id}" data-name="${escapeHtml(p.name)}">编辑</button>
-          <button class="cfg-op danger" data-action="del-my-provider" data-id="${p.id}" data-name="${escapeHtml(p.name)}">删除</button>
+          <button class="cfg-op" data-action="edit-my-provider" data-id="${p.id}" data-name="${escapeAttr(p.name)}">编辑</button>
+          <button class="cfg-op danger" data-action="del-my-provider" data-id="${p.id}" data-name="${escapeAttr(p.name)}">删除</button>
         </div>
       </div>`;
   }).join('');
@@ -202,8 +202,8 @@ async function loadProviders() {
             : '<span class="cfg-tag warn">未配置 Key</span>';
           const disabledTag = p.enabled ? '' : '<span class="cfg-tag warn">已停用</span>';
           const ops = `
-            <button class="cfg-op" data-action="edit-provider" data-id="${p.id}" data-name="${escapeHtml(p.name)}" data-builtin="${p.is_builtin ? '1' : '0'}" data-url="${escapeHtml(p.base_url)}">编辑</button>
-            <button class="cfg-op danger" data-action="del-provider" data-id="${p.id}" data-name="${escapeHtml(p.name)}">删除</button>`;
+            <button class="cfg-op" data-action="edit-provider" data-id="${p.id}" data-name="${escapeAttr(p.name)}" data-builtin="${p.is_builtin ? '1' : '0'}" data-url="${escapeAttr(p.base_url)}">编辑</button>
+            <button class="cfg-op danger" data-action="del-provider" data-id="${p.id}" data-name="${escapeAttr(p.name)}">删除</button>`;
           return `
             <div class="cfg-item">
               <div class="cfg-item-main">
@@ -266,11 +266,11 @@ async function loadPool() {
           <div class="cfg-item-ops">
             <button class="cfg-op" data-action="test-model" data-entry="${e.entry_id}">测试</button>
             <button class="cfg-op" data-action="edit-entry" data-entry="${e.entry_id}"
-              data-model="${escapeHtml(e.model_id)}" data-name="${escapeHtml(e.display_name)}"
-              data-ctx="${escapeHtml(e.context_limit || '')}" data-visible="${e.visible ? '1' : '0'}">编辑</button>
+              data-model="${escapeAttr(e.model_id)}" data-name="${escapeAttr(e.display_name)}"
+              data-ctx="${escapeAttr(e.context_limit || '')}" data-visible="${e.visible ? '1' : '0'}">编辑</button>
             <button class="cfg-op" data-action="toggle-pool-visible" data-entry="${e.entry_id}" data-visible="${e.visible ? '1' : '0'}">${e.visible ? '隐藏' : '公开'}</button>
             <button class="cfg-op" data-action="set-pool-default" data-entry="${e.entry_id}">设为默认</button>
-            <button class="cfg-op danger" data-action="del-pool-entry" data-entry="${e.entry_id}" data-name="${escapeHtml(e.display_name)}">删除</button>
+            <button class="cfg-op danger" data-action="del-pool-entry" data-entry="${e.entry_id}" data-name="${escapeAttr(e.display_name)}">删除</button>
           </div>
         </div>`;
     }).join('');
@@ -285,7 +285,7 @@ async function loadBuiltinCatalog() {
     const sel = $('#new-provider-builtin');
     if (sel) {
       sel.innerHTML = '<option value="">手动填写地址</option>' +
-        _builtinCatalog.map(p => `<option value="${escapeHtml(p.key)}">${escapeHtml(p.name)}</option>`).join('');
+        _builtinCatalog.map(p => `<option value="${escapeAttr(p.key)}">${escapeHtml(p.name)}</option>`).join('');
     }
   } catch (e) {
     console.warn('加载内置供应商失败', e);

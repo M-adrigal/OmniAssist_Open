@@ -24,6 +24,20 @@ function updateChatTitle() {
   el.textContent = (s && s.title) ? s.title : '新对话';
 }
 
+// 首轮问答的标题由后端异步归纳：done 事件之后才起线程调模型，1~3 秒。
+// 紧接 done 的那次 loadSessions 基本必然拿到旧的「首句截断」标题 —— 不补这一下，
+// 用户要刷新页面才看得见归纳后的主题。轮询到标题变化即停，最多 4 次（约 5 秒）。
+function _scheduleTitleRefresh(sessionId, attempt = 0) {
+  setTimeout(async () => {
+    if (!sessionId) return;
+    const before = (state.sessions.find(s => s.id === sessionId) || {}).title;
+    await loadSessions();
+    const after = (state.sessions.find(s => s.id === sessionId) || {}).title;
+    if (before !== after || attempt >= 3) return;
+    _scheduleTitleRefresh(sessionId, attempt + 1);
+  }, 1200);
+}
+
 // 会话按时间分桶：今天 / 昨天 / 更早（updated_at 是本地时间字符串）
 function _sessionGroupOf(updatedAt) {
   if (!updatedAt) return '更早';
@@ -177,20 +191,52 @@ async function searchSessions(query) {
   }
 }
 
-async function createSession() {
-  try {
-    const s = await API.post('/api/sessions', { title: '新对话' });
-    state.currentSessionId = s.id;
-    refreshChatModelBadge();
-    _saveCurrentSessionId();
-    await loadSessions();
-    updateChatTitle();
-    clearMessages();
-    clearAttachedFiles();
-    showToast('新对话已创建', 'success');
-  } catch (e) {
-    showToast('创建会话失败: ' + e.message, 'error');
+// 新建对话 = 进入空白草稿态，**这里不建会话**。
+// 之前每点一次就 POST 一个「新对话」：连点三次侧栏就多三行空壳，它们从来没被说过
+// 一句话，只是把真正的历史往下挤；用户点错了还得自己删。现在只有真的发出第一句
+// 话时才落库（见 sendMessage），标题在那时由这句话顶着、随后被后端归纳成短标题。
+function createSession() {
+  // 当前会话可能正在跑：同 switchSession，标成后台运行 —— 否则前端会以为它已结束
+  if (state.isStreaming && state.currentSessionId === state.streamingSessionId) {
+    state.backgroundStreamSessionId = state.currentSessionId;
   }
+  state.currentSessionId = null;
+  refreshChatModelBadge();
+  // 草稿态没有任何统计：两个入口立刻收起，不能留着上个会话的数字
+  ctxUsageRefresh();
+  tokenUsageSync();
+  _saveCurrentSessionId();   // 存空串：刷新后回到草稿态，不会假装打开某个会话
+  renderSessions();          // 侧栏此刻没有任何一项是「当前」（草稿不属于任何会话）
+  updateChatTitle();
+  clearAttachedFiles();
+  refreshTrustState();
+  // 草稿的家就是 '__default__' 容器：先清回欢迎页，再把它显示出来。
+  // clearMessages 取的是 getActiveContainer()，上面 currentSessionId 已置空，
+  // 所以清的是草稿容器 —— 上一个会话的消息原样留着，切回去还在。
+  clearMessages();
+  showSessionContainer(null);
+}
+
+// 草稿容器的第一句话发出去时，把容器改挂到真实会话 id 上，而不是再新建一个。
+// 不这么做的话草稿容器会被隐藏、里面那颗欢迎页头像照样挂着 —— 每个头像实例占一个
+// WebGL 上下文，「新建对话 + 发一句」重复几次就会把毛绒材质挤成平面。
+function _adoptDraftContainer(sessionId) {
+  if (!sessionId || state.sessionContainers[sessionId]) return;
+  const draft = state.sessionContainers['__default__'];
+  if (!draft) return;
+  // 只在草稿还没被用过时接管（正常此时只有欢迎页）
+  if (draft.element.querySelector('.message')) return;
+  draft.element.dataset.sessionId = sessionId;
+  state.sessionContainers[sessionId] = draft;
+  delete state.sessionContainers['__default__'];
+}
+
+// 侧栏标题的临时值：只取第一行并压掉多余空白。
+// 直接把整段问题塞进去，多行输入会让列表项自己撑成两行高。
+function _titleFromMessage(message) {
+  const first = String(message || '').trim().split('\n')[0].replace(/\s+/g, ' ').trim();
+  const t = first || '新对话';
+  return t.length > 30 ? t.slice(0, 30) : t;
 }
 
 let _deleteLock = false;
@@ -214,6 +260,7 @@ async function deleteSession(id) {
         _saveCurrentSessionId();
         clearMessages();
         updateChatTitle();
+        botAvatarFloatSync();
       }
       try { removeSessionContainer(id); } catch (e) { /* ignore */ }
       await loadSessions();
@@ -249,6 +296,8 @@ async function deleteSession(id) {
       _saveCurrentSessionId();
       clearMessages();
       updateChatTitle();
+      // 删掉的正是当前会话：回到了欢迎页，头像不能还挂在「待命」上
+      botAvatarFloatSync();
     }
     // 清理该 session 的任务状态，避免残留徽标
     delete state.taskStatuses[id];
@@ -272,6 +321,8 @@ async function deleteSession(id) {
 }
 
 async function switchSession(id) {
+  // 切会话就停朗读：speechSynthesis 是全局单例，不听见串到别的会话
+  ttsStop();
   // 取消上一次未完成的切换请求（必须在锁检查之前，确保旧请求被中止）
   if (_switchAbortController) {
     _switchAbortController.abort();
@@ -312,6 +363,9 @@ async function switchSession(id) {
     }
     state.currentSessionId = id;
     refreshChatModelBadge();
+    // 状态栏用量跟着会话走（切到新会话要立刻换成它的数字）
+    ctxUsageRefresh();
+    tokenUsageSync();
     _saveCurrentSessionId();
     renderSessions();
     updateChatTitle();

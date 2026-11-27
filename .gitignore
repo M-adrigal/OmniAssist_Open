@@ -53,8 +53,9 @@ Document_output/
 .DS_Store
 Thumbs.db
 
-# Logs
+# Logs（含轮转文件，如 app.log.2026-11-26）
 *.log
+*.log.*
 logs/
 
 # Test
@@ -71,6 +72,27 @@ temp/
 # Local project memory / runtime user skills (never commit)
 .workbuddy/
 agent/skills/user/
+
+# 测试 / 门禁 / 评测 / 内部工具：只在本地，不进任何仓库
+# 例外（运行与升级必需，必须跟踪）：deploy.sh、build_sandbox_venv.py、
+#   migrate_public_id.py、migrate_timezone.py、clean_orphans.py、publish_public.sh
+# 理由：测试与 check_* / eval_* 里写着验收标准与评测集，推上去等于把考卷交给被测对象；
+#      而且要推的仓库不止一个，靠发布脚本单点剔除容易漏。
+# 需要重新纳入版本控制：git add -f scripts/test_xxx.py
+/scripts/_*.py
+/scripts/test_*.py
+/scripts/run_tests.py
+/scripts/check_*.py
+/scripts/eval_*.py
+/scripts/build_eval_sheet.py
+/scripts/calibrate_tokens.py
+/scripts/audit_query.py
+/scripts/sync_skills_db.py
+/scripts/dev_redis.sh
+/scripts/security_audit_admin.py
 # Node（只用于前端类型检查，无构建产物）
 node_modules/
 package-lock.json
+
+# 底景视频构建时下载的原始片（scripts/build_weather_video.py），可重下
+.cache/

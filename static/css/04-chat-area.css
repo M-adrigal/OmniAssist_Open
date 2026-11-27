@@ -96,7 +96,7 @@
 .chat-title {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 15px;
+  font-size: var(--fs-lg);
   font-weight: 600;
   color: var(--text-primary);
   white-space: nowrap;
@@ -108,8 +108,13 @@
   flex: 1;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  /* 左右对称：原先右 60px 是为滚动条留位，会让整块内容左偏约 18px */
-  padding: 36px 32px 32px;
+  /* 左右对称：原先右 60px 是为滚动条留位，会让整块内容左偏约 18px
+     顶部 76px 是给执行态悬浮头像留的：72px 高 + 4px 间隙，头像整颗落在留白里，
+     不压第一条消息。改这个值要同步 20-bot-avatar.css 的 bottom（-74px）。
+     要跟着形象的大小麦同一个倍率：头像放大到 150% 是 108px，留白还是 76 的话
+     会压住第一条消息的上半行（实测压 34px）；缩到 60% 又空出一大截。
+     窗口矮的时候这两笔留白要收，见文件末尾的 max-height 段。 */
+  padding: calc(76px * var(--av-scale, 1)) 32px 32px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -119,13 +124,16 @@
   mask-image: linear-gradient(to bottom, #000 calc(100% - 32px), transparent 100%);
 }
 
+/* 空态：整块垂直居中。删掉能力卡之后这里是页面上唯一的视觉元素，
+   顶部对齐（原来的 margin-top:10vh）会让它孤零零挂在上面、下面一屏空白。
+   auto 上下外边距在 flex 列里平分剩余空间——但它要能平分，父级必须撑满，
+   见 .session-messages 的 flex:1 0 auto。 */
 .welcome-message {
   text-align: center;
-  margin-top: 10vh;
+  margin: auto 0;
   color: var(--text-secondary);
 }
 
-/* 空态：品牌标识 + 能力入口，替代原来的三行文字 */
 .welcome-brand {
   display: flex;
   justify-content: center;
@@ -141,90 +149,30 @@
   line-height: 0;
 }
 
-.cap-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  max-width: 556px;
-  margin: 26px auto 0;
-}
 
-.cap-card {
-  display: flex;
-  gap: 11px;
-  align-items: flex-start;
-  padding: 13px 14px;
-  border-radius: 12px;
-  background: var(--bg-primary);
-  border: 1px solid var(--line-soft);
-  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
-  cursor: pointer;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
-  text-align: left;
-  font-family: inherit;
-}
-.cap-card:hover {
-  border-color: rgba(59, 130, 246, 0.5);
-  box-shadow: 0 6px 18px rgba(16, 24, 40, 0.08);
-  transform: translateY(-1px);
-}
-.cap-card:active { transform: translateY(0); }
 
-.cap-ico {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.cap-ico.blue { background: rgba(59, 130, 246, 0.11); color: #2563eb; }
-.cap-ico.violet { background: rgba(139, 92, 246, 0.11); color: #7c3aed; }
-.cap-ico.green { background: rgba(16, 185, 129, 0.12); color: #059669; }
-.cap-ico.amber { background: rgba(245, 158, 11, 0.13); color: #b45309; }
 
-.cap-body { min-width: 0; display: block; }
-.cap-title {
-  display: block;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-primary);
-  line-height: 1.35;
-}
-.cap-desc {
-  display: block;
-  font-size: 11.5px;
-  color: var(--text-secondary);
-  margin-top: 2px;
-  line-height: 1.45;
-}
 
-.dark .cap-card { background: #1d1d23; border-color: rgba(255, 255, 255, 0.08); }
-.dark .cap-card:hover { border-color: rgba(59, 130, 246, 0.55); }
-.dark .cap-ico.blue { background: rgba(59, 130, 246, 0.16); color: #60a5fa; }
-.dark .cap-ico.violet { background: rgba(139, 92, 246, 0.18); color: #a78bfa; }
-.dark .cap-ico.green { background: rgba(16, 185, 129, 0.16); color: #34d399; }
-.dark .cap-ico.amber { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
 
-@media (max-width: 600px) {
-  .cap-grid { grid-template-columns: 1fr; max-width: 420px; }
-}
 
 /* Per-session message container
    宽度跟着 --chat-col 走：侧栏收起时自动放宽，正文右边界与用户气泡右边界始终是同一条线。
-   min(…, 100%) 是窄屏兜底——视口不够宽时按可用空间收，不再靠固定的 760 撑出横向滚动。 */
+   min(…, 100%) 是窄屏兜底——视口不够宽时按可用空间收，不再靠固定的 760 撑出横向滚动。
+   flex: 1 0 auto 是为了空态能撑满：欢迎页用 auto 外边距居中，父级不满高就没有"剩余空间"
+   可平分，它会贴在 76px 的顶部留白下面。消息多了这行不生效（basis auto 本身已超容器，
+   grow 不再加），不会出现内容被 stretch 压扁。 */
 .session-messages {
   display: flex;
   flex-direction: column;
   gap: 0;
+  flex: 1 0 auto;
   width: 100%;
   max-width: min(var(--chat-col), 100%);
   margin: 0 auto;
 }
 
 .welcome-message h1 {
-  font-size: 30px;
+  font-size: var(--fs-display);
   margin-bottom: 10px;
   font-weight: 700;
   letter-spacing: -0.4px;
@@ -296,7 +244,7 @@
   padding: 12px 16px;
   border-radius: var(--radius-lg);
   line-height: 1.6;
-  font-size: 14px;
+  font-size: var(--fs-lg);
   word-break: break-word;
   /* 长回答限制行宽，超过约 66 字符换行时容易丢行 */
   max-width: 66ch;
@@ -317,14 +265,14 @@
   border-radius: var(--radius);
   overflow-x: auto;
   margin: 8px 0;
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 
 .message .content code {
   background: rgba(255,255,255,0.1);
   padding: 1px 4px;
   border-radius: 3px;
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 
 .message .content pre code {
@@ -354,7 +302,7 @@
   background: transparent;
   /* 行本身不再整体降透明度，改由这一层的颜色定深浅 */
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-family: inherit;
   line-height: 1;
   letter-spacing: 0.2px;
@@ -370,6 +318,11 @@
 .msg-act .ico-check { display: none; }
 .msg-act.copied .ico-copy { display: none; }
 .msg-act.copied .ico-check { display: block; }
+/* 朗读：喇叭/方块两个图标切换，同样不往行里塞文字，保持 24px 行高 */
+.msg-act .ico-stop { display: none; }
+.msg-act[data-tts].tts-playing .ico-speak { display: none; }
+.msg-act[data-tts].tts-playing .ico-stop { display: block; }
+.msg-act[data-tts].tts-playing { color: var(--text-primary); }
 .msg-act:hover { background: var(--bg-hover); color: var(--text-primary); }
 /* 深色的 --text-muted(#666) 在 #15151a 上只剩 3.3:1，图标会糊进背景，单独提一档 */
 .dark .msg-act { color: #8a8a99; }
@@ -393,6 +346,9 @@
      看起来像一块东西把对话切断了。现在紧贴消息区的渐隐过渡 */
   /* 底部 18px 里匀出 6px 给免责声明，加了提示之后整体高度几乎不变 */
   padding: 6px 20px 12px;
+  /* 输入卡是页面上唯一必须始终可达的东西：空间不够时让它按内容占位，
+     由上面的消息区去缩，而不是反过来把它压进欢迎页。 */
+  flex: 0 0 auto;
   position: relative;
   /* 与消息列同源：收起侧栏后一起变宽，输入框左右边始终对着正文左右边 */
   max-width: min(var(--chat-shell), 100%);
@@ -405,19 +361,138 @@
    居中、小字、次级灰——要看得见，但不能和消息内容抢注意力。 */
 .ai-disclaimer {
   margin: 7px 0 0;
-  text-align: center;
-  font-size: 11.5px;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 1.5em;
+  font-size: var(--fs-sm);
   line-height: 1.5;
   letter-spacing: 0.3px;
   /* 深色下 --text-muted 只有约 3.5:1，11.5px 的小字读不清，单独提一档 */
   color: var(--text-secondary);
   user-select: none;
 }
+/* 免责声明按整行中心定位，和右侧统计的宽度无关；统计不跟着一起居中 */
+.ai-disclaimer-text {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+.stat-area {
+  display: inline-flex;
+  align-items: center;
+  gap: 16px;
+}
 .dark .ai-disclaimer { color: #8a8a99; }
+
+/* ===== 状态栏右侧两个用量入口 =====
+   和免责声明同一行，不额外占高度。明细卡绝对定位在 chip 上方，不进入文档流
+   —— 加一行字会顶走欢迎页 logo（mem：chip 曾顶走 logo）。
+   交互：点 chip 展开，点别处收起，两个明细互斥。不用 hover，
+   免得光标变问号、鼠标路过就弹一层挡住内容。 */
+.stat-wrap { position: relative; display: inline-flex; align-items: center; }
+.stat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  white-space: nowrap;
+  cursor: pointer;
+  /* 普通标签，不是按钮：不继承浏览器默认的按下/焦点外观 */
+  -webkit-appearance: none;
+  appearance: none;
+  outline: none;
+}
+.stat-chip:hover { color: var(--text-primary); }
+.stat-chip[aria-expanded="true"] { color: var(--accent); }
+/* 键盘可达才给焦点环；鼠标点完不留任何「按住了」的痕迹 */
+.stat-chip:focus { outline: none; box-shadow: none; }
+.stat-chip:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.stat-chip.hidden, .stat-detail.hidden { display: none; }
+
+/* Token 累计用量 chip：和同一行的免责声明一样是纯文字，不加背景块/阴影 */
+.token-usage { gap: 5px; }
+.token-chip-ico { flex: 0 0 13px; opacity: .75; }
+
+/* 上下文环：conic-gradient 画，不用 SVG/canvas，省一个绘制层；颜色只靠变量，暗色自适应 */
+.ctx-ring {
+  width: 13px; height: 13px;
+  border-radius: 50%;
+  background: conic-gradient(var(--accent) var(--ctx-pct, 0%), var(--line-soft) 0);
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: 0 0 13px;
+}
+.ctx-ring::after {
+  content: '';
+  width: 9px; height: 9px;
+  border-radius: 50%;
+  background: var(--bg-primary, #fff);
+}
+.ctx-usage.near-limit .ctx-ring { background: conic-gradient(var(--warning) var(--ctx-pct, 0%), var(--line-soft) 0); }
+.ctx-usage.near-limit { color: var(--warning); }
+
+/* 明细卡：绝对定位在 chip 上方，点开才出现 */
+.stat-detail {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  right: 0;
+  min-width: 210px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-dialog, #fff);
+  box-shadow: var(--shadow);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+  text-align: left;
+  white-space: normal;
+  /* 196 是聊天工具栏模型触发器的层级：明细卡必须压过它，否则「模型 Low」
+     会从卡片里透出来；仍低于模态框 200，弹窗打开时不会被浮层盖住。 */
+  z-index: 198;
+  /* 明细里有「恢复原文」按钮，必须可点。伪元素桥接按钮与卡之间的 10px 空隙 */
+  pointer-events: auto;
+}
+.token-detail { min-width: 300px; }
+.stat-detail::before {
+  content: '';
+  position: absolute;
+  left: 0; right: 0; bottom: -10px;
+  height: 10px;
+}
+.stat-detail .stat-row { display: flex; justify-content: space-between; gap: 16px; }
+.stat-detail .stat-row b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.stat-detail .stat-row-main { padding-bottom: 8px; margin-bottom: 6px; border-bottom: 1px solid var(--line-soft); }
+.stat-detail .ctx-note { color: var(--text-muted); font-size: var(--fs-xs); margin-top: 6px; }
+.stat-detail .ctx-archive {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-top: 8px; padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+}
+.stat-detail .ctx-restore {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--accent);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.stat-detail .ctx-restore:hover { background: var(--bg-hover); }
 
 @media (max-width: 600px) {
   /* 窄屏底部没有富余空间，字号收一档即可，不要整行隐藏——它是免责声明，需要常驻 */
-  .ai-disclaimer { font-size: 11px; margin-top: 6px; }
+  .ai-disclaimer { font-size: var(--fs-xs); margin-top: 6px; }
 }
 
 /* 输入区：文字框与工具条共用一层白底，附件/发送都在底部这一排 */
@@ -446,7 +521,7 @@
   border: none;
   outline: none;
   color: var(--text-primary);
-  font-size: 15px;
+  font-size: var(--fs-lg);
   line-height: 1.5;
   resize: none;
   /* 行数多到超过此高度后，文字框内部滚动，不再把整个输入区撑高 */
@@ -454,8 +529,11 @@
   overflow-y: auto;
   font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
   padding: 8px 6px;
-  /* 空框也留出完整三行的高度（3 × 22.5 + 上下 padding 16） */
-  min-height: 84px;
+  /* 空框也留出完整三行的高度（3 × 22.5 + 上下 padding 16）。
+     矮窗口下压到两行，见文件末尾的 max-height 段。
+     chip 行出现时从这三行空白里借 38px，输入卡总高度不变——否则
+     选中图片/技能会让欢迎页的 logo 与形象往上跳一格。 */
+  min-height: calc(84px - var(--chip-slot, 0px));
 }
 #chat-input::-webkit-scrollbar { width: 6px; }
 #chat-input::-webkit-scrollbar-track { background: transparent; }
@@ -489,15 +567,29 @@
 
 .btn-attach:active { transform: scale(0.96); }
 
+/* chip 槽位：从文本框的预留空白里借，不让输入卡长高。
+   38px = chip 实际行高 28px + 下方间距 10px，实测值（改 chip padding 要一起改）。 */
+.chat-input-container { --chip-slot: 0px; }
+.chat-input-container.has-chips { --chip-slot: 38px; }
+
 .file-chips {
   display: flex;
-  flex-wrap: wrap;
+  /* 单行横向滚动：chip 多了不换行，否则第二行会把输入卡顶高，
+     欢迎页的 logo 和形象又跟着跳。 */
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
   gap: 8px;
   margin-bottom: 10px;
   padding: 0 4px;
+  /* 连滚动条都藏掉：Chrome 里 scrollbar-width:thin 仍会占 11px，
+     刚好把输入卡顶高、欢迎页又跳一下。横向滚动本身照常可用。 */
+  scrollbar-width: none;
 }
+.file-chips::-webkit-scrollbar { display: none; }
 
 .file-chip {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -505,7 +597,7 @@
   border-radius: 12px;
   background: rgba(59, 130, 246, 0.08);
   border: 1px solid rgba(59, 130, 246, 0.15);
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--accent);
   cursor: pointer;
   max-width: 240px;
@@ -524,7 +616,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 10px;
+  font-size: var(--fs-xs);
   font-weight: 700;
 }
 
@@ -563,7 +655,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1;
   transition: background 0.15s;
   margin-left: 2px;
@@ -609,6 +701,29 @@
 }
 /* 模型选择与发送一起贴在右侧 */
 .chat-input-toolbar .btn-model { margin-left: auto; }
+/* 模式按钮和发送不能被智能体 chip 挤到换行：一换行工具栏变高，
+   欢迎页的 logo 与形象又会跟着跳。挤不下时让 chip 区自己缩。 */
+.chat-input-toolbar > .btn-attach,
+.chat-input-toolbar > .btn-web-search,
+.chat-input-toolbar > .btn-perm,
+.chat-input-toolbar > .btn-model,
+.chat-input-toolbar > .btn-send { flex-shrink: 0; }
+
+/* 工具栏里的智能体 chip：紧跟「请求批准」，与模式按钮同一排。
+   单行横向滚动，多了不换行——工具栏一长高，欢迎页的 logo / 形象又要跳。 */
+.agent-chips {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 300px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.agent-chips::-webkit-scrollbar { display: none; }
+.agent-chips.hidden { display: none; }
 
 /* 底部两个模式按钮：中空细描边胶囊
    取参考图「透明底 + 细边框 + 淡字」的做法，但**不做成蓝色**：
@@ -626,7 +741,7 @@
   border: 1px solid var(--line-strong);
   color: var(--text-secondary);
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 500;
   font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
   transition: background-color 0.2s, border-color 0.2s, color 0.2s, transform 0.1s;
@@ -677,23 +792,23 @@
 .btn-perm[data-mode="request"] .perm-icon-full { display: none; }
 .btn-perm[data-mode="full"] .perm-icon-request { display: none; }
 
-/* 权限确认弹窗 */
+/* 权限确认弹窗：会话侧小窗，收窄到 440（内容就是一段确认文字+列表，宽了反而空） */
 .perm-confirm-modal { max-width: 440px; }
 .perm-confirm-icon {
   text-align: center;
-  font-size: 36px;
+  font-size: var(--fs-icon-lg);
   margin-bottom: 12px;
 }
 .perm-confirm-text {
   text-align: center;
-  font-size: 16px;
+  font-size: var(--fs-xl);
   font-weight: 600;
   color: var(--text-primary);
   margin: 0 0 6px;
 }
 .perm-confirm-text strong { color: var(--danger); }
 .perm-confirm-sub {
-  font-size: 14px;
+  font-size: var(--fs-lg);
   color: var(--text-secondary);
   margin: 0 0 10px;
 }
@@ -701,7 +816,7 @@
 .perm-confirm-list {
   margin: 0 0 12px;
   padding-left: 20px;
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--text-primary);
   line-height: 1.7;
 }
@@ -710,7 +825,7 @@
   border-radius: 8px;
   background: rgba(59, 130, 246, 0.08);
   border: 1px solid rgba(59, 130, 246, 0.22);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-secondary);
   line-height: 1.5;
   margin: 0;
@@ -732,7 +847,7 @@
   padding: 8px 18px;
   border-radius: 8px;
   cursor: pointer;
-  font-size: 14px;
+  font-size: var(--fs-lg);
   font-weight: 500;
   transition: background-color 0.2s;
 }
@@ -745,7 +860,7 @@
   border-radius: 10px;
   padding: 10px 14px;
   background: var(--bg-hover, #fafafa);
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--text-dim, #666);
 }
 .approval-skipped .skipped-head {
@@ -786,7 +901,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 13px;
+  font-size: var(--fs-base);
   transition: background var(--transition);
 }
 
@@ -804,7 +919,7 @@
 }
 
 .command-item .cmd-category {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-muted);
   background: var(--bg-tertiary);
   padding: 2px 6px;
@@ -820,6 +935,46 @@
   padding-top: 8px;
   border-top: 1px solid var(--border);
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--fs-base);
   line-height: 1.6;
+}
+
+
+/* ===== 矮窗口（笔记本半屏、开着 DevTools 时很常见，视口 400–560 高） =====
+ *
+ * 症状：欢迎页只剩半个头像，标题整行被输入卡盖住，看着像布局崩了。
+ *
+ * 原因不是 flex 算错，而是三笔固定尺寸加起来比视口还高：
+ * 顶部留白 76（给执行态悬浮头像）+ 头像 112 + 标题 30 + 空输入框 84 + 工具条 42。
+ * 消息区是滚动容器，最小高度为 0，于是它被压到几十像素，里面的欢迎页溢出到
+ * 输入卡下面 —— 溢出的是滚动容器的内容，不是"浮在上面的层"，所以看起来就是
+ * "输入框跑到中间把标题压住了"。
+ *
+ * 这一档里优先保证三样都完整：头像、标题、输入卡。所以一起等比收，
+ * 而不是单让某一方硬撑（只收留白，标题还是会被切；只收输入框，又不够）。
+ * 屏幕高度回到 560 以上时这些值全部不生效，正常尺寸下一点变化都没有。
+ *
+ * 已知取舍：顶部留白收到 24 之后，执行态悬浮头像（72px）会压住第一条消息的头半行。
+ * 不另外缩头像——它本来就是浮在内容上的一层（滚下去时正文照样从它下面过），
+ * 为了半行字再拆三个耦合值（尺寸 / bottom / 留白）不划算。 */
+@media (max-height: 560px) {
+  .chat-messages {
+    /* 底部留白同时是渐隐高度，改这里要一起改下面两条 mask。顶部同样乘倍率 */
+    padding: calc(24px * var(--av-scale, 1)) 32px 12px;
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 12px), transparent 100%);
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 12px), transparent 100%);
+  }
+  .welcome-message h1 {
+    font-size: var(--fs-2xl);
+    margin-bottom: 6px;
+  }
+  .welcome-brand { margin-bottom: 8px; }
+  /* 空框从三行降到两行：还没写字的空白不该占掉五分之一屏。
+     矮窗口里的两行本来就紧，chip 只借得起一小部分，剩下几像素让输入卡长高，
+     不能把文本框压到比一行还矮（placeholder 会被裁掉）。 */
+  .chat-input-container.has-chips { --chip-slot: 20px; }
+  .file-chips { margin-bottom: 4px; }
+  .file-chips .file-chip,
+  .file-chips .pick-chip { padding-top: 3px; padding-bottom: 3px; }
+  #chat-input { min-height: calc(48px - var(--chip-slot, 0px)); }
 }

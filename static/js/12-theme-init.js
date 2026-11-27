@@ -71,7 +71,6 @@ window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e)
 // ===== 事件绑定 =====
 document.addEventListener('DOMContentLoaded', () => {
   initTheme();
-  initCapCards();
   // 消息导航（右侧问题刻度条 + 回到底部浮标）。
   // 必须在这里初始化：它依赖 #chat-messages 与 state.sessionContainers 都已就位，
   // 早于 DOMContentLoaded 绑不上滚动容器。
@@ -430,7 +429,14 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   })();
 
-  const input = $('#chat-input');
+  /* `$` 的返回类型只能是通用 HTMLElement —— 选择器是运行时字符串，静态类型
+     无从推断（见 global.d.ts 开头说明）。这里按 index.html 里的实际标签收窄一次：
+     `#chat-input` 是 <textarea>。
+     不收窄的代价：输入框逻辑要用到的 selectionStart / setRangeText / scrollHeight
+     只在表单控件上存在，就得在每个调用点各转一次，且「把输入框逻辑用到 div 上」
+     这类错误再也检查不出来。
+     ⚠️ 若 index.html 把该 id 换成别的标签，这一行必须同步改。 */
+  const input = /** @type {HTMLTextAreaElement} */ ($('#chat-input'));
   let isComposing = false;
 
   input.addEventListener('compositionstart', () => { isComposing = true; });
@@ -453,13 +459,20 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   input.addEventListener('keydown', (e) => {
+    /* 判「这是 Enter」不能只看 e.key。
+       输入法激活时 Chromium 会把 key 改写成 'Process'（keyCode 229），
+       `e.key === 'Enter'` 就不成立了，整段按键逻辑被跳过 —— 表现为
+       「按 Cmd+Enter 一点反应都没有」，而且不报错、不留给任何痕迹。
+       e.code 是物理键位，不受输入法改写；keyCode 13 兜更老的实现。 */
+    const isEnter = e.key === 'Enter' || e.code === 'Enter' || e.keyCode === 13;
+
     /* 发送 = 裸 Enter。**任何**修饰键在场都不发送：Shift 换行是老习惯，
        而 Cmd/Ctrl/Alt + Enter 用户拿来当"换行"或"什么都不做"，
        之前只判了 `!e.shiftKey`，于是 Cmd+Enter 被当成裸 Enter 直接发出去
        （用户 2026-10-29 反馈「按 command+enter 没反应，直接发送出去了」）。
        判据换成「没有任何修饰键」才最贴近"裸 Enter"这个语义：
        以后再加别的组合键也不会意外发送。 */
-    if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    if (isEnter && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
       if (isComposing || e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
       if (state.commandMode && state.selectedCommandIdx >= 0) {
@@ -479,9 +492,15 @@ document.addEventListener('DOMContentLoaded', () => {
     /* Cmd/Ctrl + Enter：显式换行。
        不依赖"浏览器对带修饰键的 Enter 不会插换行"这个默认行为 ——
        macOS 上 Safari / 部分输入框实现里它确实可能什么都不做，
-       用户的原话就是「没反应」。这里手动插入，行为可控。 */
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
-      if (isComposing || e.isComposing || e.keyCode === 229) return;
+       用户的原话就是「没反应」。这里手动插入，行为可控。
+
+       **这里不能再按输入法状态提前返回**（裸 Enter 那道守卫要有，这里不能有）：
+       带修饰键的 Enter 输入法不会拿去提交候选，让位的结果只有一种 ——
+       组字中按这个组合键，什么都没发生（用户 2026-11-18 反馈
+       「组合键换行没生效」，实测组字中值停在拼音 `dierhang`、一个字符都没变）。
+       实测组字中 setRangeText 插入换行不会丢拼音（`dierhang` → `dierhang\n`），
+       所以直接插；光标落到换行之后，接着选词也仍在同一行内完成。 */
+    if (isEnter && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       insertTextAtCursor(input, '\n');
       return;
@@ -595,7 +614,10 @@ document.addEventListener('DOMContentLoaded', () => {
       if (action === 'files') { loadFiles(); openModal('modal-files'); }
       if (action === 'cloud-files') { loadCloudFiles(); openModal('modal-cloud-files'); }
       if (action === 'skills') { loadSkills(); openModal('modal-skills'); }
+      if (action === 'mcp') { mcpCfgView(false); mcpLoad(); openModal('modal-mcp'); }
       if (action === 'memory') { memLoad(); openModal('modal-memory'); }
+      if (action === 'avatar') { openAvatarPanel(); }
+      if (action === 'tts') { ttsSettingsOpen(); }
       if (action === 'usage') { openUsageOverlay(); }
       if (action === 'change-password') { openChangePassword(); }
       if (action === 'user-management') { loadUsers(); openModal('modal-user-management'); }
@@ -706,26 +728,8 @@ document.addEventListener('DOMContentLoaded', () => {
     renderWebSearchBtn();
   });
 
-  // 思考强度：模型下拉里的三档分段（关闭 / 低 / 高），只在改变档位时写后端
-  const thinkSeg = $('#mm-think-seg');
-  if (thinkSeg) {
-    thinkSeg.addEventListener('click', async (e) => {
-      const btn = evTarget(e)?.closest('button[data-think]');
-      if (!btn) return;
-      const next = btn.dataset.think;
-      if (next === state.thinkingMode) return;
-      const prev = state.thinkingMode;
-      state.thinkingMode = next;
-      updateThinkingModeUI();
-      try {
-        await API.put('/api/config', { thinking_mode: next });
-      } catch (err) {
-        showToast('保存思考设置失败: ' + err.message, 'error');
-        state.thinkingMode = prev;
-        updateThinkingModeUI();
-      }
-    });
-  }
+  // 推理强度：滑块在模型面板第一层，事件绑在 initModelSwitchEvents()
+  // （与模型切换共用同一个面板状态，绑在一处才不会两边各记一份）
 
   // 会话权限模式（请求批准 / 完全访问权限）：事件绑定
   // 注意：updateTrustUI / refreshTrustState 定义在顶层作用域，

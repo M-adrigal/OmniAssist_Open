@@ -49,7 +49,13 @@
   backdrop-filter: blur(6px) saturate(112%);
 }
 
-/* 弹窗本体：白底、18px 圆角、单向大阴影 + 极淡描边定形 */
+/* 弹窗本体：白底、18px 圆角、单向大阴影 + 极淡描边定形。
+
+   两套尺寸规范（2026-11-27 定），别再混：
+   ① 会话侧（默认）：.modal-content 走基础 560 + 下面四档，高度随内容，只写 max-height。
+      模型切换、权限确认、搜索、文件选择、文件预览这些聊天中弹的窗用这套。
+   ② 设置侧：.modal-setting 固定 960×760，高度写死 —— 空数据也不缩成扁条，
+      在设置页之间切换不跳。设置抽屉里那批窗挂这个类。 */
 .modal-content {
   position: relative;
   background: var(--surface-dialog);
@@ -69,11 +75,22 @@
   animation: modalIn 0.22s cubic-bezier(0.2, 0.9, 0.3, 1);
 }
 
-/* 宽度档位：四档够用，全部受 max-width 约束，小屏不溢出 */
+/* 宽度档位：会话侧按内容取用，全部受 max-width 约束，小屏不溢出 */
 .modal-sm .modal-content { width: 420px; }
 .modal-content.modal-lg { width: 640px; }
 .modal-wide { width: 720px; }
 .modal-xl { width: 880px; }
+
+/* 设置侧：固定 960×760。高度写死是「空数据不缩」的关键，内容区自己滚。 */
+.modal-content.modal-setting {
+  width: 960px;
+  height: 760px;
+  max-height: calc(100vh - 48px);
+}
+/* 矮屏兜底：窗口比 760+48 还矮时，高度跟着视口走 */
+@media (max-height: 808px) {
+  .modal-content.modal-setting { height: calc(100vh - 48px); }
+}
 
 @keyframes modalIn {
   from { opacity: 0; transform: scale(0.965) translateY(10px); }
@@ -91,7 +108,7 @@
 }
 
 .modal-header h3 {
-  font-size: 16px;
+  font-size: var(--fs-xl);
   font-weight: 600;
   letter-spacing: -0.01em;
 }
@@ -103,7 +120,7 @@
   height: 32px;
   flex: 0 0 32px;
   border-radius: 9px;
-  font-size: 20px;
+  font-size: var(--fs-2xl);
   line-height: 1;
   color: var(--text-muted);
   transition: background var(--transition), color var(--transition);

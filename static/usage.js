@@ -15,6 +15,8 @@
     q: '',                // 会话名称搜索关键字
     summary: null,
     sessions: null,
+    hourDay: null,        // 当前下钻到哪一天；null = 看每日柱状图
+    hourly: null,
     loading: false,
   };
 
@@ -115,6 +117,8 @@
     var rp = rangeParams();
     var sp = scopeParam();
     var qp = state.q ? '&q=' + encodeURIComponent(state.q) : '';
+    // 刷新 / 改筛选时如果正在看下钻，刷新后仍停在同一天（否则用户会以为白刷了）
+    var keepDay = state.hourDay;
 
     Promise.all([
       apiGet('/api/usage/summary?' + rp + sp),
@@ -124,10 +128,25 @@
       state.sessions = out[1];
       _modelLabels = out[1].model_labels || {};
       renderSummary(out[0]);
-      renderChart(out[0]);
       renderModelBreakdown(out[0]);
       renderTable(out[1]);
       renderPager(out[1]);
+      if (keepDay && (out[0].days || []).some(function (x) { return x.date === keepDay; })) {
+        return apiGet('/api/usage/hourly?date=' + encodeURIComponent(keepDay) + sp)
+          .then(function (h) {
+            state.hourly = h;
+            renderHourChart(h);
+          })
+          .catch(function (e) {
+            state.hourDay = null;
+            state.hourly = null;
+            renderChart(out[0]);
+            $('chart-summary').textContent = '小时明细加载失败：' + e.message;
+          });
+      }
+      state.hourDay = null;
+      state.hourly = null;
+      renderChart(out[0]);
     }).catch(function (e) {
       $('table-body').innerHTML = '<tr><td colspan="9" class="err">加载失败：' +
         escapeHtml(e.message) + '</td></tr>';
@@ -245,9 +264,78 @@
   }
 
   // ===== 柱状图（原生 SVG，无外部依赖）=====
+  var LEGEND_DAY = '<span><i class="dot in"></i>输入</span>' +
+    '<span><i class="dot out"></i>输出</span>';
+  var LEGEND_HOUR = '<span><i class="dot in"></i>输入·未命中</span>' +
+    '<span><i class="dot cache"></i>缓存命中</span>' +
+    '<span><i class="dot out"></i>输出</span>';
+
+  function setDayHead() {
+    $('chart-title').textContent = '每日消耗';
+    $('chart-summary').textContent = '';
+    $('btn-hourly-back').classList.add('hidden');
+    $('chart-legend').innerHTML = LEGEND_DAY;
+  }
+
+  function setHourHead(day, total) {
+    total = total || {};
+    $('chart-title').textContent = day + ' 每小时消耗';
+    $('btn-hourly-back').classList.remove('hidden');
+    $('chart-legend').innerHTML = LEGEND_HOUR;
+    $('chart-summary').textContent =
+      '合计 ' + fmt(total.total_tokens) +
+      ' · 输入 ' + fmt(total.prompt_tokens) +
+      '（命中 ' + fmt(total.cached_tokens) + ' / 未命中 ' + fmt(total.uncached_tokens) + '）' +
+      ' · 输出 ' + fmt(total.completion_tokens) +
+      ' · ' + fmt(total.calls) + ' 次调用';
+  }
+
   function renderChart(d) {
+    setDayHead();
+    var days = (d && d.days) || [];
+    drawBars({
+      items: days,
+      keyName: 'date',
+      keyOf: function (x) { return x.date; },
+      label: function (x) { return dateLabel(x.date); },
+      // 与原来的两段堆叠一致：输出在下、输入在上
+      segments: function (x) {
+        return [{ cls: 'bar-out', value: x.completion_tokens || 0 },
+                { cls: 'bar-in', value: x.prompt_tokens || 0 }];
+      },
+      total: function (x) { return x.total_tokens || 0; },
+      tip: tipDay,
+      onClick: function (x) { openHourly(x.date); },
+      emptyTitle: '这段时间还没有消耗记录',
+      emptySub: '发起一次对话后，这里会自动出现数据',
+    });
+  }
+
+  function renderHourChart(d) {
+    setHourHead(d.date || state.hourDay || '', d.total);
+    var hours = (d && d.hours) || [];
+    drawBars({
+      items: hours,
+      keyName: 'hour',
+      keyOf: function (x) { return x.hour; },
+      label: function (x) { return x.hour + ':00'; },
+      // cached 是 prompt 的子集：拆成「未命中 + 命中」两段，相加才是输入，绝不重复计数
+      segments: function (x) {
+        return [{ cls: 'bar-out', value: x.completion_tokens || 0 },
+                { cls: 'bar-in', value: x.uncached_tokens || 0 },
+                { cls: 'bar-cache', value: x.cached_tokens || 0 }];
+      },
+      total: function (x) { return x.total_tokens || 0; },
+      tip: tipHour,
+      emptyTitle: '这天还没有消耗记录',
+      emptySub: '换一天看看，或发起一次对话',
+    });
+  }
+
+  /** 统一的原生 SVG 柱状图。segments 按「自下而上」给出，避免两处堆叠顺序漂。 */
+  function drawBars(opts) {
     var svg = $('chart');
-    var days = d.days || [];
+    var items = opts.items || [];
     var W = Math.max(320, svg.parentNode.clientWidth - 36);
     var H = 260;
     svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
@@ -257,32 +345,36 @@
     var padL = 54, padR = 14, padT = 14, padB = 28;
     var innerW = W - padL - padR;
     var innerH = H - padT - padB;
-
-    var keys = null;
     while (svg.firstChild) svg.removeChild(svg.firstChild);
 
-    if (!days.length) {
+    if (!items.length) {
       svg.innerHTML = '<text x="' + (W / 2) + '" y="' + (H / 2) +
         '" text-anchor="middle" class="axis-text">暂无数据</text>';
       return;
     }
     var hasData = false;
-    for (var k = 0; k < days.length; k++) {
-      if ((days[k].total_tokens || 0) > 0) { hasData = true; break; }
+    for (var k = 0; k < items.length; k++) {
+      var segSum = 0;
+      opts.segments(items[k]).forEach(function (seg) { segSum += seg.value || 0; });
+      // 不能只看 total：脏数据里 total 可能漏写，但三段明明有值
+      if ((opts.total(items[k]) || 0) > 0 || segSum > 0) { hasData = true; break; }
     }
     if (!hasData) {
       svg.innerHTML = '<text x="' + (W / 2) + '" y="' + (H / 2 - 8) +
-        '" text-anchor="middle" class="axis-text">这段时间还没有消耗记录</text>' +
+        '" text-anchor="middle" class="axis-text">' + opts.emptyTitle + '</text>' +
         '<text x="' + (W / 2) + '" y="' + (H / 2 + 14) +
-        '" text-anchor="middle" class="axis-text" style="font-size:11px;opacity:.75">发起一次对话后，这里会自动出现数据</text>';
+        '" text-anchor="middle" class="axis-text" style="font-size:11px;opacity:.75">' +
+        opts.emptySub + '</text>';
       return;
     }
 
     var maxV = 0;
-    days.forEach(function (x) { maxV = Math.max(maxV, x.total_tokens || 0); });
+    items.forEach(function (x) {
+      var sum = 0;
+      opts.segments(x).forEach(function (seg) { sum += seg.value || 0; });
+      maxV = Math.max(maxV, opts.total(x) || 0, sum);
+    });
     if (maxV <= 0) maxV = 1;
-
-    // 先定「刻度步长」，再让顶格 = 4 步，保证刻度是整数档（避免出现 263万 这种刻度）
     var ticks = 4;
     var step = niceStep(maxV / ticks);
     maxV = step * ticks;
@@ -295,65 +387,53 @@
       return n;
     }
 
-    // 横向网格 + Y 轴刻度
     for (var i = 0; i <= ticks; i++) {
       var v = maxV * i / ticks;
       var y = padT + innerH - (innerH * i / ticks);
       svg.appendChild(el('line', { x1: padL, y1: y, x2: W - padR, y2: y }, 'grid'));
-      var tx = el('text', {
-        x: padL - 8, y: y + 4, 'text-anchor': 'end'
-      }, 'axis-text');
+      var tx = el('text', { x: padL - 8, y: y + 4, 'text-anchor': 'end' }, 'axis-text');
       tx.textContent = fmtShort(Math.round(v));
       svg.appendChild(tx);
     }
 
-    var n = days.length;
+    var n = items.length;
     var slot = innerW / n;
-    // 上限 56px：否则「今天 / 近 7 天」只有几根柱子时会摊成很宽的大色块
     var barW = Math.max(2, Math.min(56, slot - Math.min(8, slot * 0.28)));
     var labelEvery = Math.ceil(n / 12);
 
-    days.forEach(function (day, idx) {
-      var x = padL + slot * idx + (slot - barW) / 2;
-      // 两段堆叠：输出在下（深蓝细条），输入在上（浅蓝大段）
-      var inH = innerH * (day.prompt_tokens || 0) / maxV;
-      var outH = innerH * (day.completion_tokens || 0) / maxV;
-      var baseY = padT + innerH;
-      var yOut = baseY - outH;
-      var yIn = yOut - inH;
-
+    items.forEach(function (item, idx) {
       var g = el('g', {});
-      // 透明热区，便于 hover
+      g.setAttribute('data-' + opts.keyName, String(opts.keyOf(item)));
+      if (opts.onClick) g.setAttribute('class', 'clickable');
       g.appendChild(el('rect', {
         x: padL + slot * idx, y: padT, width: slot, height: innerH,
         fill: 'transparent'
       }, 'hit'));
 
-      if (inH > 0) {
+      var baseY = padT + innerH;
+      opts.segments(item).forEach(function (seg) {
+        var h = innerH * (seg.value || 0) / maxV;
+        if (h <= 0) return;
+        baseY -= h;
         g.appendChild(el('rect', {
-          x: x, y: yIn, width: barW, height: inH, rx: Math.min(2, inH / 2)
-        }, 'bar bar-in'));
-      }
-      if (outH > 0) {
-        g.appendChild(el('rect', {
-          x: x, y: yOut, width: barW, height: outH, rx: Math.min(2, outH / 2)
-        }, 'bar bar-out'));
-      }
-
-      g.addEventListener('mouseenter', function (ev) {
-        showTip(ev, day);
+          x: padL + slot * idx + (slot - barW) / 2,
+          y: baseY, width: barW, height: h, rx: Math.min(2, h / 2)
+        }, 'bar ' + seg.cls));
       });
-      g.addEventListener('mousemove', function (ev) { moveTip(ev); });
+
+      g.addEventListener('mouseenter', function (ev) { showTip(ev, opts.tip(item)); });
+      g.addEventListener('mousemove', moveTip);
       g.addEventListener('mouseleave', hideTip);
+      if (opts.onClick) {
+        g.addEventListener('click', function () { opts.onClick(item); });
+      }
       svg.appendChild(g);
 
       if (idx % labelEvery === 0 || idx === n - 1) {
         var lb = el('text', {
-          x: padL + slot * idx + slot / 2,
-          y: H - 8,
-          'text-anchor': 'middle'
+          x: padL + slot * idx + slot / 2, y: H - 8, 'text-anchor': 'middle'
         }, 'axis-text');
-        lb.textContent = dateLabel(day.date);
+        lb.textContent = opts.label(item);
         svg.appendChild(lb);
       }
     });
@@ -370,16 +450,29 @@
     return 10 * mag;
   }
 
-  var _tipDay = null;
-  function showTip(ev, day) {
-    _tipDay = day;
-    var tip = $('tip');
-    tip.innerHTML = '<b>' + day.date + '</b><br>' +
+  function tipDay(day) {
+    return '<b>' + escapeHtml(day.date) + '</b><br>' +
       '输入 ' + fmt(day.prompt_tokens) + '<br>' +
       '输出 ' + fmt(day.completion_tokens) + '<br>' +
       '缓存命中 ' + fmt(day.cached_tokens) +
         (day.cache_rate === null || day.cache_rate === undefined ? '' : '（' + fmtRate(day.cache_rate) + '）') + '<br>' +
       '合计 ' + fmt(day.total_tokens) + '（' + day.calls + ' 次调用）';
+  }
+
+  function tipHour(h) {
+    return '<b>' + escapeHtml(state.hourDay || '') + ' ' + escapeHtml(h.hour) + ':00–' + escapeHtml(h.hour) + ':59</b><br>' +
+      '输入 ' + fmt(h.prompt_tokens) +
+        '（命中 ' + fmt(h.cached_tokens) + ' · 未命中 ' + fmt(h.uncached_tokens) + '）' + '<br>' +
+      '输出 ' + fmt(h.completion_tokens) +
+        (h.reasoning_tokens ? '（推理 ' + fmt(h.reasoning_tokens) + '）' : '') + '<br>' +
+      '缓存命中率 ' + fmtRate(h.cache_rate) + '<br>' +
+      '合计 ' + fmt(h.total_tokens) + '（' + h.calls + ' 次调用' +
+        (h.estimated_calls ? '，其中估算 ' + h.estimated_calls + ' 次' : '') + '）';
+  }
+
+  function showTip(ev, html) {
+    var tip = $('tip');
+    tip.innerHTML = html;
     tip.style.opacity = '1';
     moveTip(ev);
   }
@@ -394,8 +487,30 @@
     tip.style.top = Math.max(6, y) + 'px';
   }
   function hideTip() {
-    _tipDay = null;
     $('tip').style.opacity = '0';
+  }
+
+  function openHourly(day) {
+    if (!day || state.loading) return;
+    hideTip();
+    state.hourDay = day;
+    state.loading = true;
+    $('btn-refresh').disabled = true;
+    apiGet('/api/usage/hourly?date=' + encodeURIComponent(day) + scopeParam())
+      .then(function (d) {
+        state.hourly = d;
+        renderHourChart(d);
+      })
+      .catch(function (e) {
+        state.hourDay = null;
+        state.hourly = null;
+        renderChart(state.summary || { days: [] });
+        $('chart-summary').textContent = '小时明细加载失败：' + e.message;
+      })
+      .then(function () {
+        state.loading = false;
+        $('btn-refresh').disabled = false;
+      });
   }
 
   // ===== 表格 =====
@@ -424,12 +539,18 @@
       var sid = it.session_id || '';
       var shortId = sid ? sid.slice(-8) : '';
       var hasTitle = !!(it.title && it.title.trim()) &&
-        it.title !== '（已删除的会话）' && it.title !== '（无会话）';
+        it.title !== '（已删除的会话）';
+      // 全平台视图下同一功能的行会重复出现（各人一行），必须带上归属才分得清
+      var ownerSuffix = (it.orphan && state.scope === 'all' && it.owner)
+        ? ' · ' + it.owner : '';
       var btn = document.createElement('button');
       // 标题是人能对应的名字，优先；没有标题时才退回短 ID，避免多行「未命名会话」无法区分
-      btn.textContent = hasTitle ? it.title : ('会话 ' + (shortId || '—'));
-      btn.title = (hasTitle ? it.title + '\n' : '') +
-        (sid ? 'ID：' + sid + '\n' : '') + '点击查看逐次调用';
+      btn.textContent = (hasTitle ? it.title : ('会话 ' + (shortId || '—'))) + ownerSuffix;
+      // 无会话行（形象生成、记忆整理）已经用来源当标题了，tooltip 里补一句说明，
+      // 免得「形象生成」被误读成一个会话的名字
+      btn.title = (hasTitle ? it.title + ownerSuffix + '\n' : '') +
+        (sid ? 'ID：' + sid + '\n' : '') +
+        (sid ? '' : '不属于任何会话的功能调用\n') + '点击查看逐次调用';
       btn.addEventListener('click', function () { openDetail(it); });
       tdTitle.appendChild(btn);
       if (hasTitle && shortId) {
@@ -437,6 +558,11 @@
         idLine.className = 'sess-id';
         idLine.textContent = shortId;
         tdTitle.appendChild(idLine);
+      } else if (hasTitle && !sid) {
+        var noteLine = document.createElement('div');
+        noteLine.className = 'sess-id';
+        noteLine.textContent = '不属于任何会话';
+        tdTitle.appendChild(noteLine);
       }
       tr.appendChild(tdTitle);
 
@@ -571,13 +697,23 @@
   function openDetail(it) {
     var modal = $('detail-modal');
     var body = $('detail-body');
-    $('detail-title').textContent = '调用明细 · ' + (it.title || '未命名会话');
+    var ownerSuffix = (it.orphan && state.scope === 'all' && it.owner)
+      ? ' · ' + it.owner : '';
+    $('detail-title').textContent = '调用明细 · ' + (it.title || '未命名会话') + ownerSuffix;
     body.innerHTML = '<div class="loading">加载中…</div>';
     modal.classList.remove('hidden');
     _detailRows = [];
     _detailFilter = '';
 
-    var url = '/api/usage/session/' + encodeURIComponent(it.session_id || '') + '?' + scopeParam().replace(/^&/, '');
+    // 无会话行（形象生成、记忆整理）走 /orphan/<source>：
+    // 拼成 /session/ + 空串会 404，用户看到「加载失败：Not Found」。
+    // owner 只在无会话行上传：管理员全平台视图下要指名查到某个人那一行。
+    var base = it.session_id
+      ? '/api/usage/session/' + encodeURIComponent(it.session_id)
+      : '/api/usage/orphan/' + encodeURIComponent(it.source || '');
+    var qs = ['all_users=' + (state.scope === 'all' && state.isAdmin ? 1 : 0)];
+    if (!it.session_id && it.owner_id) qs.push('owner=' + encodeURIComponent(it.owner_id));
+    var url = base + '?' + qs.join('&');
     apiGet(url).then(function (d) {
       var rows = d.items || [];
       _detailRows = rows;
@@ -706,6 +842,12 @@
   // ===== 事件绑定 =====
   function bind() {
     $('btn-back').addEventListener('click', goBack);
+    $('btn-hourly-back').addEventListener('click', function () {
+      hideTip();
+      state.hourDay = null;
+      state.hourly = null;
+      renderChart(state.summary || { days: [] });
+    });
 
     // 会话名称搜索：输入停顿后才查，避免每敲一个字打一次库
     var qTimer = null;
@@ -792,7 +934,11 @@
     window.addEventListener('resize', function () {
       if (!state.summary) return;
       clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(function () { renderChart(state.summary); }, 150);
+      // 下钻时重画也必须留在小时视图，否则窗口一变就"跳回"每日
+      resizeTimer = setTimeout(function () {
+        if (state.hourDay && state.hourly) renderHourChart(state.hourly);
+        else renderChart(state.summary);
+      }, 150);
     });
   }
 

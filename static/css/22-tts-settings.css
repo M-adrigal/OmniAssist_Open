@@ -1,0 +1,27 @@
+/* 22-tts-settings.css
+ * 朗读设置弹窗：音色列表沿用模型配置那套「行 + 右侧操作」的视觉，
+ * 这里只放这一页独有的几处间距和状态，不重复定义按钮样式。
+ */
+
+.tts-body { padding-top: 2px; }
+
+.tts-intro {
+  margin: 2px 0 10px;
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.tts-current {
+  margin-bottom: 10px;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+}
+.tts-current b { color: var(--accent); font-weight: 600; }
+
+.tts-voice-list { padding: 6px 16px; }
+.tts-voice { padding: 10px 0; }
+/* 音色名是给人看的，不该用等宽字体 */
+.tts-voice .cfg-item-sub { font-family: inherit; }
+.tts-select:disabled { color: var(--text-muted); cursor: default; }
+.tts-preview.tts-previewing { color: var(--accent); }

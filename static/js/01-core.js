@@ -62,13 +62,14 @@ let state = {
     try { return localStorage.getItem('webSearch') === 'auto' ? 'auto' : 'off'; }
     catch (e) { return 'off'; }
   })(),
-  thinkingMode: 'low',  // 思考模式：off(关) / low(低) / high(高)
+  thinkingMode: 'low',  // 推理强度：off/low/high/max（界面显示 Off/Low/High/Max）
   attachedFiles: [],
   // 当前会话已上传文件：文件名 → { path, type }。
   // 历史消息只存文件名（不存路径也不存类型），靠它才能拼出图片地址、
   // 给文档选对图标（switchSession 从 /api/files/uploads 拿到后填充，不额外发请求）。
   uploadFiles: {},
   selectedSkills: [],   // 技能面板里勾选的技能（本轮显式使用，刷新即清空）
+  selectedAgents: [],   // 技能面板里勾选的子智能体（本轮优先委派，刷新即清空）
   taskStatuses: {},  // { sessionId: { status, user_message, started_at, completed_at } }
   acknowledgedTasks: new Set(),  // 已查看过的完成任务 session_id
   subscribingSessionId: null,  // 正在订阅后台任务的 session_id
@@ -177,24 +178,10 @@ function insertTextAtCursor(el, text) {
   el.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-// ===== 欢迎页（品牌 + 能力入口）=====
-// 与 index.html 的静态首屏保持一致，三处容器创建统一调用这里
+// ===== 欢迎页（品牌）=====
+// 与 index.html 的静态首屏保持一致，三处容器创建统一调用这里。
+// 页面只剩一枚形象与标题：能干什么由侧栏的技能与模型决定，不再在首屏铺能力卡。
 function _welcomeHtml() {
-  const caps = [
-    ['blue', '对话问答', '直接提问，可切换模型与思考强度', '我想咨询一个问题：',
-      '<path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.4 9 9 0 0 1-3.9-.9L3 21l1.9-5.1a8.3 8.3 0 0 1-.9-3.8 8.4 8.4 0 0 1 8.5-8.4A8.4 8.4 0 0 1 21 11.5z"/>'],
-    ['violet', '文档分析', '上传文件，提取、整理与改写内容', '帮我分析这份文件，提炼要点和结论。',
-      '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/>'],
-    ['green', '技能执行', '调用已装技能，沙箱内运行并产出文件', '请用可用技能帮我完成：',
-      '<path d="M12 3l2 5.5 5.5 2-5.5 2L12 18l-2-5.5L4.5 10.5 10 8.5z"/>'],
-    ['amber', '数据查询', '查用量、跑脚本、出一张统计图', '查一下最近七天的 Token 消耗，按天汇总并画一张趋势图。',
-      '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'],
-  ];
-  const cards = caps.map(([color, title, desc, prompt, path]) => `
-          <button type="button" class="cap-card" data-prompt="${escapeHtml(prompt)}">
-            <span class="cap-ico ${color}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${path}</svg></span>
-            <span class="cap-body"><span class="cap-title">${title}</span><span class="cap-desc">${desc}</span></span>
-          </button>`).join('');
   return `
       <div class="welcome-message">
         <div class="welcome-brand">
@@ -214,25 +201,7 @@ function _welcomeHtml() {
           </span>
         </div>
         <h1>OmniAssist</h1>
-        <p>智能对话 · 沙箱执行 · 审批管控</p>
-        <div class="cap-grid">${cards}</div>
       </div>`;
-}
-
-// 能力卡点击：把起始问题填进输入框（只填不发，留给用户改写）
-// 用事件委托，静态首屏与 JS 动态生成的欢迎页都走同一套逻辑
-function initCapCards() {
-  document.addEventListener('click', (e) => {
-    const btn = evTarget(e)?.closest('.cap-card');
-    if (!btn) return;
-    const input = $('#chat-input');
-    if (!input) return;
-    input.value = btn.dataset.prompt || '';
-    input.style.height = 'auto';
-    input.style.height = Math.min(input.scrollHeight, 200) + 'px';
-    input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
-  });
 }
 
 // ===== Session 容器管理（Per-Session DOM 隔离） =====
@@ -276,11 +245,19 @@ function showSessionContainer(sessionId) {
   }
   state.sessionContainers[sid].element.style.display = '';
   wrap.scrollTop = wrap.scrollHeight;
+  // 隐藏掉的会话容器不会被销毁，里面那颗欢迎页头像也就一直挂着。毛绒材质是
+  // 每实例一个 WebGL 上下文，隐藏了照样占 —— 会话开多了新实例会静默降级成平面。
+  // 切会话时清掉看不见的，切回来的由 scan 补挂（容器此刻已可见，能量到宽度）。
+  botAvatarPrune();
+  botAvatarScan(state.sessionContainers[sid].element);
   // 换了一个会话 → 刻度条要按新会话的用户消息重建。
   // 不重置 dataset.fp 的话，两个会话的标题恰好相同时会误判成"没变化"而跳过重建。
   const nav = $('#msg-nav');
   if (nav) nav.dataset.fp = '';
   scheduleMsgNavRefresh();
+  // 切进来的会话可能正在跑（重连订阅中）：把悬浮头像对齐到它的状态，
+  // 否则会一直停在"上一个会话还在执行"的样子
+  botAvatarFloatSync();
 }
 
 function removeSessionContainer(sessionId) {
@@ -401,6 +378,32 @@ function formatTime(value) {
     return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
   }
   return d.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' });
+}
+
+// 绑定「展开全部 / 收起」按钮。
+//
+// 全文由调用方直接传进来，不从 data-* 属性读取：属性值里的引号会把内容
+// 截断（escapeHtml 不转义双引号），而工具结果基本都是含引号的 JSON ——
+// 2026-11-18 的「点展开全部反而缩回去」就是这么来的。
+// 状态记在 data-expanded 上，不靠比对按钮文案（文案一改逻辑就静默失效）。
+function bindExpandButton(btn, textEl, fullText, previewLen) {
+  if (!btn || !textEl) return;
+  const full = String(fullText == null ? '' : fullText);
+  const limit = previewLen || 200;
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (btn.dataset.expanded === '1') {
+      textEl.textContent = full.substring(0, limit) + '...';
+      textEl.classList.remove('expanded');
+      btn.dataset.expanded = '0';
+      btn.textContent = '展开全部';
+    } else {
+      textEl.textContent = full;
+      textEl.classList.add('expanded');
+      btn.dataset.expanded = '1';
+      btn.textContent = '收起';
+    }
+  });
 }
 
 // ===== 会话管理 =====

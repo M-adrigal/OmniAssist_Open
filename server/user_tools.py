@@ -24,6 +24,8 @@
 即 local_execution → exec + require_approval；不是系统技能那种免审批。
 联网权限也不给（`allow_network=False`），要联网得管理员配 SANDBOX_NETWORK_ALLOWLIST。
 """
+import hashlib
+import json
 import re
 
 from agent.logger import get_logger
@@ -32,6 +34,32 @@ logger = get_logger(__name__)
 
 PREFIX_SEP = "__"
 _MAX_TOOL_NAME = 64
+
+# 这个用户当前由本模块注册的键 / 每个键对应的「定义指纹」。
+# 只用注册表本身判断「注册过没有」会漏掉最关键的一半：**注册过 ≠ 定义还是新的**。
+# 用户改了脚本参数、删掉重建同名工具，注册表里那份闭包仍指向旧定义，
+# 于是「工具改了不生效、创建了同名工具反而调不通」，只能重启服务才恢复。
+_owned = {}       # {user_id: set(key)}
+_fingerprints = {}  # {key: fingerprint}
+
+
+def _fingerprint(skill, script) -> str:
+    """一段脚本会影响「模型看到什么 / 调起来是什么」的全部内容。
+
+    不包含脚本路径与 mtime：路径可能随重启变化，mtime 会在没有语义变化时跳。
+    """
+    payload = {
+        "skill": getattr(skill, "name", ""),
+        "desc": getattr(script, "description", "") or "",
+        "params": getattr(script, "parameters", None) or {},
+        "mode": getattr(script, "execution_mode", "") or "",
+        "source": getattr(script, "source", "") or "",
+        "http": getattr(script, "http_config", None),
+        "deps": getattr(script, "dependencies", None),
+        "fmt": getattr(script, "response_formatter", None),
+    }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
 def _sanitize(name: str) -> str:
@@ -100,7 +128,15 @@ def _wrap_owner(owner_id, inner):
 def ensure_user_tools(registry, skill_registry, user_id, disabled_names=None,
                       sandbox_pool=None, llm_client=None,
                       executor_factory=None, classify_risk=None) -> set:
-    """把当前用户技能里的脚本注册成工具（懒注册，已注册的跳过）。
+    """把当前用户技能里的脚本注册成工具，并让注册表与磁盘保持同步。
+
+    做的是**对账**，不是只增不减：
+    - 新脚本 → 注册
+    - 脚本被改了（参数 / 说明 / 执行方式）→ 换掉旧的
+    - 脚本被删、技能被关 → 摘掉
+
+    这三件事以前都要求重启进程，因为「注册表里有这个键」被当成了「不需要动」。
+    用户改完脚本发现模型还在按旧参数调、删掉工具后它还在清单里，都是这一条造成的。
 
     Args:
         registry: ToolRegistry 全局实例。
@@ -111,7 +147,7 @@ def ensure_user_tools(registry, skill_registry, user_id, disabled_names=None,
         executor_factory / classify_risk: 可注入，便于测试（生产用默认）。
 
     Returns:
-        set: 本次涉及的注册表键（含已存在的）。
+        set: 当前有效的注册表键。
     """
     names = set()
     if registry is None or skill_registry is None or not user_id:
@@ -120,7 +156,9 @@ def ensure_user_tools(registry, skill_registry, user_id, disabled_names=None,
     if executor_factory is None:
         from agent.main import _create_executor as executor_factory
     if classify_risk is None:
-        from server.main import _classify_skill_risk as classify_risk
+        # 直接从 agent 层取真相源，不绕道 server.main（后者已改成同一函数的别名，
+        # 但直连能避免为一次风险查询去 import 整个主应用）。
+        from agent.tools import classify_skill_risk as classify_risk
 
     try:
         skills = skill_registry.get_enabled_skills(user_id, disabled_names)
@@ -136,8 +174,14 @@ def ensure_user_tools(registry, skill_registry, user_id, disabled_names=None,
             key = tool_name_for(user_id, script.name)
             names.add(key)
             try:
+                fp = _fingerprint(skill, script)
                 if key in registry.list_tools():
-                    continue
+                    if _fingerprints.get(key) == fp:
+                        continue
+                    # 定义变了：必须先摘掉，否则 register_tool 覆盖后旧闭包仍可能被
+                    # 已在进行中的这一轮抓到，模型会看到两份不同的参数定义。
+                    registry.unregister_tool(key)
+                    logger.info(f"用户技能工具定义变化，重新注册: {key}")
                 inner = executor_factory(
                     script.name, script.description, script.execution_mode,
                     script.source, script.http_config, llm_client,
@@ -155,10 +199,23 @@ def ensure_user_tools(registry, skill_registry, user_id, disabled_names=None,
                     risk_description=risk_desc,
                     require_approval=need_approval,
                 )
+                _fingerprints[key] = fp
                 logger.info(
                     f"已注册用户技能工具: {key} (skill={skill.name}, risk={risk}, "
                     f"approval={need_approval})"
                 )
             except Exception as e:
                 logger.warning(f"注册用户技能工具失败 {key}: {e}")
+
+    # 脚本被删 / 技能被关：注册表里那份必须摘掉。留着的话模型仍然看得见、
+    # 调起来报「脚本不存在」，用户唯一的出路是重启 —— 这正是要消掉的现象。
+    stale = (_owned.get(user_id) or set()) - names
+    for key in stale:
+        try:
+            registry.unregister_tool(key)
+            _fingerprints.pop(key, None)
+            logger.info(f"已摘掉失效的用户技能工具: {key}")
+        except Exception:
+            pass
+    _owned[user_id] = names
     return names

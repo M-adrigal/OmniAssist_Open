@@ -441,7 +441,6 @@ class SkillRegistry:
                 skill = Skill.from_folder(skill_path)
                 self.skills[skill.name] = skill
                 loaded.append(skill.name)
-                logger.info(f"已加载系统技能: {skill.name} ({len(skill.scripts)} 个脚本)")
             except ValueError as e:
                 logger.warning(f"跳过 {folder}: {e}")
 

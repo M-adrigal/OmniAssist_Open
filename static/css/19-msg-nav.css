@@ -87,6 +87,12 @@
      border:0，边框只在展开成面板时才加。 */
   height: calc(var(--nav-row) * var(--nav-slots));
   border: 0;
+  /* 边框色必须显式写透明，不能省。
+     `border: 0` 的边框色是 currentColor（正文深灰）。展开时宽度 0 → 1px
+     会立刻生效，而 border-color 的过渡是**从 currentColor 开始**的 ——
+     于是展开第 1 帧能看到一个"内部全透明、只有一圈深灰描边"的空壳，
+     再花 160ms 才把描边褪成浅灰。加上这一行，描边和底色就一起从透明淡入。 */
+  border-color: transparent;
   /* 窗口外的不显示，也不用手动裁：track 位移后自然被切掉 */
   overflow: hidden;
   overscroll-behavior: contain;
@@ -162,8 +168,13 @@
   background: var(--surface-dialog);
   box-shadow: 0 12px 34px rgba(16, 24, 40, 0.16), 0 2px 6px rgba(16, 24, 40, 0.06);
 }
-/* 面板态 dispels 位移：所有条目按自然顺序铺开、由面板自己滚 */
-.msg-nav.expanded .msg-nav-track { transform: none; }
+/* 面板态 dispels 位移：所有条目按自然顺序铺开、由面板自己滚。
+
+   `transition: none` 不是可有可无的：位移层的 transform 在静止态有 0.28s
+   过渡（那是"翻页"用的）。面板一展开就调 `transform: none`，如果过渡还在，
+   会看到"面板已经整块弹出、里面整列文字还在往上滑 280ms" —— 两件事同时发生，
+   前半段每帧都要重绘整块文字。展开是瞬时成形，位移必须同时归零。 */
+.msg-nav.expanded .msg-nav-track { transform: none; transition: none; }
 
 /* 单条刻度 = 一行，行高固定。
    固定行高是这一版的关键 —— 上一版用 flex:1 均分，40 条时被压到 4.6px，
@@ -182,7 +193,7 @@
   background: transparent;
   color: var(--text-muted);
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--fs-base);
   line-height: 1.45;
   text-align: right;
   cursor: pointer;
@@ -260,7 +271,12 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   opacity: 0;
-  transition: max-width 0.2s ease, opacity 0.16s ease;
+  /* ⚠️ 只过渡 opacity，**不要给 max-width 加过渡**。
+     曾经是 `max-width 0.2s`，于是展开瞬间 14 个标题同时从 0 长到 240px：
+     每帧都要对 14 段文字重新排版、重算省略号位置，实测 82 个动画并发
+     （其中 16 个改布局），画面明显卡。标题是淡入的，宽度直接定死即可 ——
+     看不见的跳变不需要动画。 */
+  transition: opacity 0.16s ease;
 }
 
 /* 展开面板：整列一起放开标题与行距。
@@ -319,6 +335,31 @@
 .dark .msg-nav-item.active { color: #f0f0f4; }
 .dark .msg-nav-item.active .msg-nav-dash { background: var(--accent); opacity: 1; }
 .dark .msg-nav-item:hover { color: #ffffff; }
+
+/* ===== 收起：先淡出，再换几何 =====
+
+   收起时不能直接摘 .expanded。宽度 300 → 34 是**一帧完成**的，标题被瞬间裁掉，
+   底色/阴影那 0.16s 的淡出根本没机会被看见 —— 用户看到的就是"啪一下没了"。
+   实测收起瞬间几何从 300×430 直接变成 34×440，中间没有过渡帧。
+
+   所以分两段：JS 先加 .nav-closing 让面板"变透明"（底色/边框/阴影/标题文字
+   一起淡出，全是 paint，不动布局），淡出走完再摘 .expanded 换回窄条。
+   换几何那一刻画面已经透明，看不到瞬间塌陷。
+
+   · 标题在这里**保持** .expanded 给的 max-width: 240px，不回收：
+     回收宽度会让 14 段文字在淡出过程中重新排版，为看不见的变化白做一次重排。
+   · 0.12s 比入场的 0.16s 短一点：退场比入场利落，手感更顺。
+
+   ⚠️ 选择器必须写成 .msg-nav.expanded.nav-closing（三个类）并放在 .dark 之后：
+     `.dark .msg-nav.expanded` 也是三个类，靠源码顺序压过两条 dark 底色规则，
+     否则深色模式下淡出完全不生效（底色仍然是 #26262e）。 */
+.msg-nav.expanded.nav-closing {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  transition-duration: 0.12s;
+}
+.msg-nav.expanded.nav-closing .msg-nav-title { opacity: 0; }
 
 /* 窄屏：正文两边本来就不宽，右侧刻度条会压到内容上，直接不显示 */
 @media (max-width: 900px) {

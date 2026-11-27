@@ -45,8 +45,8 @@ function renderPickerFiles() {
       const iconCls = iconMap[f.type] ? f.type : 'text';
       const checked = pickerSelected[f.path] ? ' checked' : '';
       return `
-        <div class="picker-item" data-path="${escapeHtml(f.path)}">
-          <input type="checkbox"${checked} data-path="${escapeHtml(f.path)}">
+        <div class="picker-item" data-path="${escapeAttr(f.path)}">
+          <input type="checkbox"${checked} data-path="${escapeAttr(f.path)}">
           <span class="picker-file-icon ${iconCls}">${icon}</span>
           <div class="picker-file-info">
             <div class="picker-file-name">${escapeHtml(f.filename)}</div>
@@ -201,6 +201,9 @@ function toggleDrawer() {
 
 // ===== 模态框 =====
 function openModal(id) {
+  // 模型面板挂在工具栏上、层级只比弹窗低一档：弹窗盖下来时它还开着，
+  // 就会在遮罩上露出一块（用户以为是弹窗排版坏了）。打开任何弹窗前先收掉。
+  if (typeof closeModelMenu === 'function') closeModelMenu();
   $(`#${id}`).classList.remove('hidden');
 }
 

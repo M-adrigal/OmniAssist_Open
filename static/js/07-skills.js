@@ -6,17 +6,24 @@
  * ⚠️ 本文件与其它 js/ 文件共享全局作用域（无模块系统），
  *    新增符号前请确认不与其它文件重名（可用 scripts/check_static.py 的 JS 重名检查）。
  */
-let _skillData = { system: [], user: [] };
+let _skillData = { system: [], user: [], agent: [] };
 let _skillTab = 'system';
-let _skillRendered = [];   // 当前渲染出来的技能（供事件委托按下标取用）
+let _skillRendered = [];   // 当前渲染出来的技能/智能体（供事件委托按下标取用）
+const SKILL_PAGE_SIZE = 15;  // 卡片一行 4-5 个，三行一页
+let _skillPage = 1;
 
 async function loadSkills() {
   const container = $('#skills-container');
   container.innerHTML = '<p class="loading-text">加载中...</p>';
   try {
-    const data = await API.get('/api/skills');
+    // 智能体接口失败不能拖垮技能列表：单独兜底成空数组。
+    const [data, agents] = await Promise.all([
+      API.get('/api/skills'),
+      API.get('/api/agents').catch(() => ({ agents: [] })),
+    ]);
     _skillData.system = data.system_skills || [];
     _skillData.user = data.user_skills || [];
+    _skillData.agent = agents.agents || [];
     renderSkillList();
   } catch (e) {
     container.innerHTML = `<p class="loading-text" style="color:var(--danger);">加载失败: ${escapeHtml(e.message)}</p>`;
@@ -29,24 +36,26 @@ function switchSkillTab(tab) {
     btn.classList.toggle('active', btn.dataset.tab === tab);
   });
   $('#skill-search').value = '';
-  // 筛选行只在用户技能 tab 出现（系统技能没有来源/卸载概念）
+  _skillPage = 1;
+  // 筛选行/回收站只在用户技能 tab 出现（系统技能和智能体没有来源/卸载概念）
   const bar = $('#skill-user-filterbar');
   if (bar) bar.style.display = tab === 'user' ? '' : 'none';
-  // 回收站同理：它是「用户技能」的附属区。切到系统技能必须收起，
-  // 否则用户在这里点开过回收站、再切 tab，那块会一直赖在页面上。
   const trash = $('#skill-trash-panel');
   if (trash && tab !== 'user') trash.classList.add('hidden');
   renderSkillList();
 }
 
 function filterSkills() {
+  _skillPage = 1;   // 搜索词变了必须回第一页，否则会停在一张空白页上
   renderSkillList();
 }
 
 function renderSkillList() {
   const container = $('#skills-container');
   const query = ($('#skill-search').value || '').trim().toLowerCase();
-  const skills = _skillTab === 'system' ? _skillData.system : _skillData.user;
+  const isAgent = _skillTab === 'agent';
+  const skills = isAgent ? _skillData.agent
+    : (_skillTab === 'system' ? _skillData.system : _skillData.user);
 
   let filtered = skills;
   if (query) {
@@ -67,62 +76,97 @@ function renderSkillList() {
     else if (f === 'filesystem') filtered = filtered.filter(s => s.source === 'filesystem');
   }
 
-  if (filtered.length === 0) {
-    container.innerHTML = '<p class="loading-text" style="padding:20px;">暂无技能</p>';
+  // 分页：用实际可见页，上限封顶（切 tab 后数量变少也不越界）
+  const totalPages = Math.max(1, Math.ceil(filtered.length / SKILL_PAGE_SIZE));
+  if (_skillPage > totalPages) _skillPage = totalPages;
+  const pageItems = filtered.slice((_skillPage - 1) * SKILL_PAGE_SIZE, _skillPage * SKILL_PAGE_SIZE);
+
+  const pager = $('#skill-pager');
+  if (pager) {
+    pager.classList.toggle('hidden', filtered.length <= SKILL_PAGE_SIZE);
+    const info = $('#skill-page-info');
+    if (info) info.textContent = `${_skillPage} / ${totalPages}`;
+    const prev = $('#skill-page-prev');
+    const next = $('#skill-page-next');
+    if (prev) prev.disabled = _skillPage <= 1;
+    if (next) next.disabled = _skillPage >= totalPages;
+  }
+
+  if (pageItems.length === 0) {
+    container.innerHTML = `<p class="loading-text" style="padding:20px;">暂无${isAgent ? '智能体' : '技能'}</p>`;
     return;
   }
 
   const isSystem = _skillTab === 'system';
-  container.innerHTML = filtered.map((s, idx) => {
+  container.innerHTML = pageItems.map((s, idx) => {
     const name = s.name || s.skill_name || '';
     const desc = s.description || '';
     const enabled = s.enabled !== false;
-    const count = typeof s.scripts_count === 'number' ? s.scripts_count : null;
     const meta = [];
-    if (count !== null) meta.push(`${count} 个脚本`);
-    if (s.source === 'uploaded') meta.push('上传安装');
-    else if (s.source === 'filesystem') meta.push('文件');
-    if (s.risk_level === 'medium') meta.push('敏感操作');
+    if (isAgent) {
+      meta.push('智能体');
+    } else {
+      const count = typeof s.scripts_count === 'number' ? s.scripts_count : null;
+      if (count !== null) meta.push(`${count} 个脚本`);
+      if (s.source === 'uploaded') meta.push('上传安装');
+      else if (s.source === 'filesystem') meta.push('文件');
+      if (s.risk_level === 'medium') meta.push('敏感操作');
+    }
     return `
-      <div class="skill-item${enabled ? '' : ' disabled'}" data-name="${escapeHtml(name)}">
-        <span class="skill-badge ${badgeColor(name)}">${escapeHtml(badgeInitial(name))}</span>
-        <div class="skill-info">
-          <div class="skill-name">
-            ${escapeHtml(name)}
-            ${meta.length ? `<span class="skill-meta">${escapeHtml(meta.join(' · '))}</span>` : ''}
-          </div>
-          ${desc ? `<div class="skill-desc" title="${escapeHtml(desc)}">${escapeHtml(desc)}</div>` : ''}
+      <div class="skill-card${enabled ? '' : ' disabled'}" data-name="${escapeAttr(name)}">
+        <div class="skill-card-head">
+          <span class="skill-badge ${badgeColor(name)}">${escapeHtml(badgeInitial(name))}</span>
+          <span class="skill-card-title">${escapeHtml(name)}</span>
         </div>
-        <div class="skill-actions">
+        ${desc ? `<div class="skill-card-desc" title="${escapeAttr(desc)}">${escapeHtml(desc)}</div>` : '<div class="skill-card-desc"></div>'}
+        ${meta.length ? `<div class="skill-card-meta">${escapeHtml(meta.join(' · '))}</div>` : ''}
+        <div class="skill-card-actions">
           <button class="btn-preview" data-skill-action="preview" data-idx="${idx}">预览</button>
-          <button class="btn-preview" data-skill-action="export" data-idx="${idx}"
-                  title="导出为 zip（SKILL.md + scripts/），可备份或分享给他人上传">导出</button>
-          ${isSystem ? '' : '<button class="btn-preview skill-uninstall" data-skill-action="uninstall" data-idx="' + idx + '">卸载</button>'}
-          <button class="skill-toggle ${enabled ? 'on' : ''}" data-skill-action="toggle" data-idx="${idx}"
-                  title="${enabled ? '点击禁用' : '点击启用'}"></button>
+          ${isAgent ? '' : `<button class="btn-preview" data-skill-action="export" data-idx="${idx}"
+                  title="导出为 zip（SKILL.md + scripts/），可备份或分享给他人上传">导出</button>`}
+          ${isAgent || isSystem ? '' : '<button class="btn-preview skill-uninstall" data-skill-action="uninstall" data-idx="' + idx + '">卸载</button>'}
+          ${isAgent ? '' : `<button class="skill-toggle ${enabled ? 'on' : ''}" data-skill-action="toggle" data-idx="${idx}"
+                  title="${enabled ? '点击禁用' : '点击启用'}"></button>`}
         </div>
       </div>
     `;
   }).join('');
 
   // 事件委托：技能名可能含引号/反斜杠，用 inline onclick 拼字符串会破坏语法
-  _skillRendered = filtered;
+  _skillRendered = pageItems;
   container.querySelectorAll('[data-skill-action]').forEach(btn => {
     btn.addEventListener('click', () => {
-      const skill = _skillRendered[Number(btn.dataset.idx)];
-      if (!skill) return;
+      const item = _skillRendered[Number(btn.dataset.idx)];
+      if (!item) return;
       const action = btn.dataset.skillAction;
       if (action === 'preview') {
-        previewSkill(skill, isSystem);
+        if (isAgent) previewAgent(item);
+        else previewSkill(item, isSystem);
       } else if (action === 'export') {
-        exportSkill(skill);
+        exportSkill(item);
       } else if (action === 'uninstall') {
-        uninstallUserSkill(skill);
+        uninstallUserSkill(item);
       } else {
-        toggleSkill(skill, isSystem, btn);
+        toggleSkill(item, isSystem, btn);
       }
     });
   });
+}
+
+// 智能体详情：profile 里只有 name/description，直接渲染，不再发请求。
+function previewAgent(agent) {
+  const content = $('#skill-preview-content');
+  const title = $('#skill-preview-title');
+  title.textContent = `${agent.name} - 智能体详情`;
+  content.innerHTML = `
+    <div class="skill-preview-section">
+      <p style="color:var(--text-muted);margin:0;">${escapeHtml(agent.description || '')}</p>
+    </div>
+    <div class="skill-preview-section"><h4>使用方式</h4></div>
+    <p style="font-size: var(--fs-sm);color:var(--text-secondary);margin:0;">
+      在对话框点「+」→「技能 · 智能体」→「智能体」勾选后发送，本轮会优先委派给该智能体。
+    </p>`;
+  openModal('modal-skill-preview');
 }
 
 // ===== 卸载（软删：备份进回收站，保留 30 天可恢复）=====
@@ -172,9 +216,9 @@ async function loadSkillTrash() {
         </span>
         <span>
           <span class="trash-meta">${escapeHtml(it.deleted_at || '')}</span>
-          <button class="skill-mg-ghostbtn" data-trash-restore="${escapeHtml(it.name)}" style="margin-left:8px;">恢复</button>
-          <button class="skill-mg-ghostbtn skill-trash-del" data-trash-delete="${escapeHtml(it.backup)}"
-                  data-trash-name="${escapeHtml(it.name)}" style="margin-left:6px;">彻底删除</button>
+          <button class="skill-mg-ghostbtn" data-trash-restore="${escapeAttr(it.name)}" style="margin-left:8px;">恢复</button>
+          <button class="skill-mg-ghostbtn skill-trash-del" data-trash-delete="${escapeAttr(it.backup)}"
+                  data-trash-name="${escapeAttr(it.name)}" style="margin-left:6px;">彻底删除</button>
         </span>
       </div>`).join('');
     box.querySelectorAll('[data-trash-delete]').forEach(btn => {
@@ -323,8 +367,8 @@ function renderSkillPreview(data) {
         <div class="skill-preview-script">
           <h4>${i + 1}. ${escapeHtml(s.name || '脚本')}</h4>
           <div style="padding:8px 12px;">
-            ${s.description ? `<p style="color:var(--text-muted);font-size:12px;margin:0 0 6px;">${escapeHtml(s.description)}</p>` : ''}
-            <p style="font-size:11px;color:var(--text-muted);margin:0 0 6px;">参数: ${escapeHtml(paramStr)}</p>
+            ${s.description ? `<p style="color:var(--text-muted);font-size: var(--fs-sm);margin:0 0 6px;">${escapeHtml(s.description)}</p>` : ''}
+            <p style="font-size: var(--fs-xs);color:var(--text-muted);margin:0 0 6px;">参数: ${escapeHtml(paramStr)}</p>
             ${code ? `<pre>${escapeHtml(code)}</pre>` : ''}
           </div>
         </div>
@@ -334,5 +378,17 @@ function renderSkillPreview(data) {
 
   content.innerHTML = html;
 }
+
+// 翻页按钮只改页码并重渲染；禁用态由 renderSkillList 统一算，避免两处各写一份
+document.addEventListener('DOMContentLoaded', () => {
+  const prev = $('#skill-page-prev');
+  const next = $('#skill-page-next');
+  if (prev) prev.addEventListener('click', () => {
+    if (_skillPage > 1) { _skillPage--; renderSkillList(); }
+  });
+  if (next) next.addEventListener('click', () => {
+    _skillPage++; renderSkillList();
+  });
+});
 
 // ===== 云文件选择器 =====

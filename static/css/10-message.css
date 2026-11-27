@@ -29,7 +29,7 @@
 }
 .output-files-header {
   padding: 6px 10px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--text-dim, #888);
   border-bottom: 1px solid var(--border, #eee);
@@ -43,10 +43,10 @@
   border-bottom: 1px solid var(--border, #eee);
 }
 .output-file-card:last-child { border-bottom: none; }
-.of-icon { font-size: 20px; line-height: 1; flex-shrink: 0; }
+.of-icon { font-size: var(--fs-2xl); line-height: 1; flex-shrink: 0; }
 .of-info { flex: 1; min-width: 0; }
 .of-name {
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 500;
   color: var(--text, #222);
   white-space: nowrap;
@@ -61,10 +61,10 @@
   text-decoration: underline;
   cursor: pointer;
 }
-.of-meta { font-size: 11px; color: var(--text-dim, #999); margin-top: 1px; }
+.of-meta { font-size: var(--fs-xs); color: var(--text-dim, #999); margin-top: 1px; }
 .of-actions { display: flex; gap: 6px; flex-shrink: 0; }
 .of-preview, .of-download {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   padding: 3px 10px;
   border-radius: 6px;
   border: 1px solid var(--border, #ddd);
@@ -87,7 +87,7 @@
   white-space: pre-wrap;
   word-break: break-word;
   font-family: var(--mono, ui-monospace, "SFMono-Regular", Menlo, monospace);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   max-height: 60vh;
   overflow: auto;
   background: var(--bg, #fff);
@@ -103,7 +103,7 @@
   padding: 4px 0;
   cursor: pointer;
   user-select: none;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
 }
 
@@ -112,18 +112,18 @@
 }
 
 .tool-summary-title {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 400;
 }
 
 .tool-error-badge {
   color: #ef4444;
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 
 .tool-summary-toggle {
   display: inline-block;
-  font-size: 13px;
+  font-size: var(--fs-base);
   transition: transform 0.2s;
   line-height: 1;
 }
@@ -158,7 +158,7 @@
 }
 
 .tool-item-name {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   color: var(--text-secondary);
 }
@@ -175,7 +175,7 @@
 }
 
 .tool-item-index {
-  font-size: 10px;
+  font-size: var(--fs-xs);
   color: var(--text-muted);
 }
 
@@ -190,7 +190,7 @@
   padding: 4px 6px;
   border-radius: 4px;
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-xs);
   overflow-x: auto;
   white-space: pre-wrap;
   word-break: break-all;
@@ -199,19 +199,28 @@
 }
 
 .tool-item-label {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-muted);
   margin-right: 4px;
 }
 
 .tool-item-result {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.5;
 }
 
 .tool-result-text {
   color: var(--text-secondary);
   word-break: break-word;
+}
+
+/* 展开后保留换行：工具结果多为 JSON，折成一整段就读不了了。
+   只在展开态生效 —— 折叠态仍是一段紧凑预览，按钮跟着文字尾部，
+   与改动前完全一致。 */
+.tool-result-text.expanded {
+  display: block;
+  white-space: pre-wrap;
+  margin-top: 2px;
 }
 
 .tool-result-text.error {
@@ -230,7 +239,7 @@
   border: none;
   color: var(--accent);
   cursor: pointer;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   padding: 0;
   margin-left: 4px;
   text-decoration: underline;
@@ -254,7 +263,7 @@
   padding: 4px 0;
   cursor: pointer;
   user-select: none;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
 }
 
@@ -263,13 +272,13 @@
 }
 
 .search-status {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 400;
 }
 
 .search-toggle {
   display: inline-block;
-  font-size: 16px;
+  font-size: var(--fs-xl);
   transition: transform 0.2s;
   line-height: 1;
 }
@@ -299,18 +308,18 @@
 }
 
 .search-info-item {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-secondary);
   line-height: 1.6;
 }
 
 .search-label {
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: var(--fs-xs);
 }
 
 .search-results {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.6;
   color: var(--text-secondary);
   white-space: pre-wrap;
@@ -324,7 +333,7 @@
   border: none;
   color: var(--accent);
   cursor: pointer;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   padding: 2px 0;
 }
 
@@ -346,7 +355,7 @@
   padding: 2px 0;
   cursor: pointer;
   user-select: none;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
 }
 
@@ -355,12 +364,12 @@
 }
 
 .think-status {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 400;
 }
 
 .think-time {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   color: var(--text-muted);
 }
 
@@ -411,7 +420,7 @@
 }
 
 .think-line {
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   line-height: 1.7;
   color: var(--text-secondary);
   padding: 1px 0;
@@ -443,7 +452,7 @@
   display: flex;
   align-items: baseline;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.5;
   color: var(--text-dim);
   margin: 0 0 6px 0;
@@ -469,7 +478,7 @@
    助手消息不做卡片：一整屏白色的框，每轮都把对话切成"一块一块"，
    框与框之间那点留白就会被读成空隙。正文直接落在画布上，只有用户的提问是气泡。 */
 .answer-area {
-  font-size: 15px;
+  font-size: var(--fs-lg);
   line-height: 1.75;
   color: var(--text-primary);
   word-break: break-word;
@@ -485,7 +494,7 @@
   background: var(--bg-user-msg);
   border-radius: 14px;
   padding: 9px 15px;
-  font-size: 15px;
+  font-size: var(--fs-lg);
   line-height: 1.65;
 }
 
@@ -496,7 +505,7 @@
   overflow-x: auto;
   margin: 0;
   font-family: var(--mono);
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 
 /* 行内代码：等宽字形做辨识，颜色只做轻微下沉。
@@ -534,7 +543,7 @@
   align-items: center;
   padding: 5px 12px;
   background: var(--bg-tertiary);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-secondary);
 }
 
@@ -549,7 +558,7 @@
   padding: 2px 8px;
   border-radius: 4px;
   cursor: pointer;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   transition: all 0.15s;
 }
 
@@ -592,7 +601,7 @@
   border-collapse: collapse;
   width: 100%;
   margin: 14px 0;
-  font-size: 13.5px;
+  font-size: var(--fs-base);
 }
 
 .answer-area th,
@@ -616,9 +625,9 @@
   border-radius: 0 var(--radius) var(--radius) 0;
 }
 
-.answer-area h1 { font-size: 19px; margin: 24px 0 10px 0; }
-.answer-area h2 { font-size: 17px; margin: 20px 0 8px 0; }
-.answer-area h3 { font-size: 15.5px; margin: 16px 0 6px 0; }
+.answer-area h1 { font-size: var(--fs-2xl); margin: 24px 0 10px 0; }
+.answer-area h2 { font-size: var(--fs-xl); margin: 20px 0 8px 0; }
+.answer-area h3 { font-size: var(--fs-lg); margin: 16px 0 6px 0; }
 .answer-area > :first-child { margin-top: 0; }
 
 .answer-area strong { font-weight: 600; }
@@ -648,7 +657,7 @@
   border-collapse: collapse;
   width: 100%;
   margin: 8px 0;
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 
 .message .content th,
@@ -672,9 +681,9 @@
   border-radius: 0 var(--radius) var(--radius) 0;
 }
 
-.message .content h1 { font-size: 18px; margin: 12px 0 6px 0; }
-.message .content h2 { font-size: 16px; margin: 10px 0 6px 0; }
-.message .content h3 { font-size: 15px; margin: 8px 0 4px 0; }
+.message .content h1 { font-size: var(--fs-2xl); margin: 12px 0 6px 0; }
+.message .content h2 { font-size: var(--fs-xl); margin: 10px 0 6px 0; }
+.message .content h3 { font-size: var(--fs-lg); margin: 8px 0 4px 0; }
 
 .message .content strong { font-weight: 600; }
 .message .content em { font-style: italic; }
@@ -708,14 +717,14 @@
   justify-content: space-between;
   align-items: center;
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 600;
   color: var(--text-secondary);
   user-select: none;
 }
 
 .compressed-summary-toggle {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   transition: transform 0.2s;
 }
 
@@ -725,7 +734,7 @@
 
 .compressed-summary-text {
   margin-top: 8px;
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--text-secondary);
   line-height: 1.6;
   padding: 8px 12px;
@@ -735,7 +744,7 @@
 
 .compressed-rounds-label {
   margin-top: 12px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
   font-weight: 600;
 }
@@ -750,7 +759,7 @@
 .compressed-round-header {
   padding: 8px 12px;
   background: rgba(128, 128, 128, 0.04);
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--text-secondary);
 }
 
@@ -762,7 +771,7 @@
   align-items: center;
   padding: 6px 12px;
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
   user-select: none;
   border-top: 1px solid var(--border);
@@ -778,7 +787,7 @@
 .compressed-search-content,
 .compressed-tools-content {
   padding: 8px 12px;
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--text-primary);
   border-top: 1px solid var(--border);
 }
@@ -795,7 +804,7 @@
 
 .compressed-search-results {
   margin-top: 4px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
   max-height: 80px;
   overflow-y: auto;
@@ -821,7 +830,7 @@
   gap: 10px;
   margin: 22px 0 6px;
   color: var(--text-muted);
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
   letter-spacing: 0.3px;
 }
 .context-reset-divider::before,

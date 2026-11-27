@@ -6,16 +6,8 @@
  * ⚠️ 本文件与其它 js/ 文件共享全局作用域（无模块系统），
  *    新增符号前请确认不与其它文件重名（可用 scripts/check_static.py 的 JS 重名检查）。
  */
-function updateThinkingModeUI() {
-  // 思考强度住在模型下拉里：三档分段选择，和「用哪个模型」是同一类设置
-  const modes = ['off', 'low', 'high'];
-  const mode = modes.includes(state.thinkingMode) ? state.thinkingMode : 'low';
-  state.thinkingMode = mode;
-  document.querySelectorAll('#mm-think-seg button').forEach(b => {
-    b.classList.toggle('active', b.dataset.think === mode);
-  });
-  localStorage.setItem('thinkingMode', mode);
-}
+// 注：updateThinkingModeUI() 已移到 10-model-switch.js —— 推理强度的渲染
+// 与模型切换共用同一块面板状态，分散在两个文件里必然漏同步。
 
 
 
@@ -89,6 +81,12 @@ async function savePassword() {
     });
     showToast('密码修改成功', 'success');
     closeModal('modal-change-password');
+    // 首次强制改密时，页面上其他接口此前都被 403 拦着（会话列表等是空的），
+    // 改完必须重载一次才拿得到数据；顺手清掉参数，避免刷新又弹改密框。
+    if (new URLSearchParams(window.location.search).get('must_change_password') === '1') {
+      window.history.replaceState({}, '', '/');
+      setTimeout(() => window.location.reload(), 500);
+    }
   } catch (e) {
     showToast('密码修改失败: ' + e.message, 'error');
   }
@@ -121,17 +119,17 @@ function renderUserTable(users) {
     const created = createdFull ? createdFull.slice(0, 16) : '-';
     const deleteBtn = isAdmin
       ? '<button class="icon-act" disabled title="管理员不可删除">—</button>'
-      : `<button class="icon-act danger" data-action="delete-user" data-id="${u.public_id}" data-username="${escapeHtml(u.username)}" title="删除">${ICON.trash}</button>`;
+      : `<button class="icon-act danger" data-action="delete-user" data-id="${u.public_id}" data-username="${escapeAttr(u.username)}" title="删除">${ICON.trash}</button>`;
     return `
       <tr>
-        <td title="${escapeHtml(u.public_id)}">${u.public_id}</td>
+        <td title="${escapeAttr(u.public_id)}">${u.public_id}</td>
         <td>${escapeHtml(u.username)}</td>
         <td><span class="user-type-badge ${u.user_type}">${isAdmin ? '管理员' : '普通用户'}</span></td>
-        <td title="${escapeHtml(u.description || '')}">${escapeHtml(u.description || '-')}</td>
-        <td class="user-created" title="${escapeHtml(createdFull)}">${escapeHtml(created)}</td>
+        <td title="${escapeAttr(u.description || '')}">${escapeHtml(u.description || '-')}</td>
+        <td class="user-created" title="${escapeAttr(createdFull)}">${escapeHtml(created)}</td>
         <td>
           <div class="actions">
-            <button class="icon-act" data-action="edit-user" data-id="${u.public_id}" data-username="${escapeHtml(u.username)}" data-type="${u.user_type}" data-desc="${escapeHtml(u.description || '')}" title="编辑">${ICON.pen}</button>
+            <button class="icon-act" data-action="edit-user" data-id="${u.public_id}" data-username="${escapeAttr(u.username)}" data-type="${u.user_type}" data-desc="${escapeAttr(u.description || '')}" title="编辑">${ICON.pen}</button>
             ${deleteBtn}
           </div>
         </td>
@@ -174,8 +172,13 @@ function openAddUser() {
 }
 
 function openEditUser(dataset) {
+  // 属性叫 data-id，dataset 里就是 .id。写成 .public_id 恒为 undefined，
+  // 回填到隐藏框会变成字符串 "undefined"，保存时 PUT /api/users/undefined → 404。
+  const pid = dataset.id || '';
+  // 取不到就不能往下走：隐藏框空着，保存会走「新增」，编辑变成建新号。
+  if (!pid) { showToast('没拿到这个用户的编号，刷新后再试', 'error'); return; }
+  $('#user-form-id').value = pid;
   $('#user-form-title').textContent = '编辑用户';
-  $('#user-form-id').value = dataset.public_id;
   $('#user-form-username').value = dataset.username;
   $('#user-form-username').readOnly = true;
   $('#user-form-username-error').textContent = '';
@@ -254,7 +257,10 @@ async function submitUserForm() {
 let _deleteUserId = null;
 
 function openDeleteConfirm(dataset) {
-  _deleteUserId = dataset.public_id;
+  // 同 openEditUser：取 data-id 对应的 .id。取不到时不能静默返回 ——
+  // 那会让「点删除没反应」变成一个查不出来的现象。
+  _deleteUserId = dataset.id || null;
+  if (!_deleteUserId) { showToast('没拿到这个用户的编号，刷新后再试', 'error'); return; }
   $('#confirm-delete-username').textContent = dataset.username;
   $('#confirm-keep-files').checked = false;
   openModal('modal-confirm-delete');
@@ -328,8 +334,8 @@ function renderFileItem(f) {
       <a href="${previewUrl}" target="_blank" class="file-name" title="点击在新标签页中预览">${icon} ${escapeHtml(f.name)}</a>
       <span class="file-size">${formatSize(f.size)}</span>
       <span class="file-actions">
-        <button class="btn-sm" data-action="download" data-path="${escapeHtml(f.path)}">下载</button>
-        <button class="btn-sm danger" data-action="delete-file" data-path="${escapeHtml(f.path)}">删除</button>
+        <button class="btn-sm" data-action="download" data-path="${escapeAttr(f.path)}">下载</button>
+        <button class="btn-sm danger" data-action="delete-file" data-path="${escapeAttr(f.path)}">删除</button>
       </span>
     </div>
   `;
@@ -349,7 +355,7 @@ function renderFileFolder(folder) {
           <div class="file-folder-header">
             <span class="arrow">▶</span>
             <span>📂 ${escapeHtml(sub.name)}</span>
-            <span style="margin-left:auto;color:var(--text-muted);font-size:12px">${(sub.children || []).length} 个文件</span>
+            <span style="margin-left:auto;color:var(--text-muted);font-size: var(--fs-sm)">${(sub.children || []).length} 个文件</span>
           </div>
           <div class="file-folder-body hidden">${fileItems}</div>
         </div>
@@ -361,7 +367,7 @@ function renderFileFolder(folder) {
         <div class="file-folder-header file-folder-header-user">
           <span class="arrow">▶</span>
           <span>👤 ${escapeHtml(folder.name)}</span>
-          <span style="margin-left:auto;color:var(--text-muted);font-size:12px">${children.length} 个分类</span>
+          <span style="margin-left:auto;color:var(--text-muted);font-size: var(--fs-sm)">${children.length} 个分类</span>
         </div>
         <div class="file-folder-body hidden">${subFolders}</div>
       </div>
@@ -374,7 +380,7 @@ function renderFileFolder(folder) {
       <div class="file-folder-header">
         <span class="arrow">▶</span>
         <span>📁 ${escapeHtml(folder.name)}</span>
-        <span style="margin-left:auto;color:var(--text-muted);font-size:12px">${children.length} 个文件</span>
+        <span style="margin-left:auto;color:var(--text-muted);font-size: var(--fs-sm)">${children.length} 个文件</span>
       </div>
       <div class="file-folder-body hidden">${fileItems}</div>
     </div>
@@ -420,11 +426,11 @@ async function previewFile(path, filename) {
       const lang = langMap[ext] || '';
       content.innerHTML = `<pre class="preview-code"><code class="${lang ? 'language-' + lang : ''}">${escapeHtml(data.content)}</code></pre>`;
     } else if (data.type === 'image') {
-      content.innerHTML = `<div class="preview-image-wrap"><img src="/api/files/download?path=${encodeURIComponent(data.path)}" alt="${escapeHtml(data.filename)}" class="preview-image"></div>`;
+      content.innerHTML = `<div class="preview-image-wrap"><img src="/api/files/download?path=${encodeURIComponent(data.path)}" alt="${escapeAttr(data.filename)}" class="preview-image"></div>`;
     } else if (data.type === 'pdf') {
       content.innerHTML = `<iframe src="/api/files/download?path=${encodeURIComponent(data.path)}" class="preview-pdf"></iframe>`;
     } else {
-      content.innerHTML = `<div class="preview-unsupported"><p>📄 此文件类型不支持预览</p><p style="margin-top:8px;font-size:13px;color:var(--text-muted);">${escapeHtml(data.filename)}</p><button class="btn-primary" style="margin-top:12px;" data-action="download" data-path="${escapeHtml(path)}">下载文件</button></div>`;
+      content.innerHTML = `<div class="preview-unsupported"><p>📄 此文件类型不支持预览</p><p style="margin-top:8px;font-size: var(--fs-base);color:var(--text-muted);">${escapeHtml(data.filename)}</p><button class="btn-primary" style="margin-top:12px;" data-action="download" data-path="${escapeAttr(path)}">下载文件</button></div>`;
       const dlBtn = content.querySelector('[data-action="download"]');
       if (dlBtn) {
         dlBtn.addEventListener('click', () => downloadFile(dlBtn.dataset.path));

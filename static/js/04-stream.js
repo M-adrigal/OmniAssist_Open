@@ -63,7 +63,7 @@ function createAssistantContainer() {
     stream.thinkToggleEl.textContent = isHidden ? '▸' : '▾';
   });
 
-  if (state.thinkingMode === 'high') {
+  if (thinkShowsContent()) {
     stream.thinkEl.classList.remove('hidden');
     stream.thinkStartTime = Date.now();
   }
@@ -99,12 +99,12 @@ function renderToolSummary(stream, tools) {
             </div>
             <div class="tool-item-args">
               <span class="tool-item-label">参数：</span>
-              <code>${escapeHtml(JSON.stringify(t.arguments, null, 2))}</code>
+              <code>${escapeHtml(JSON.stringify(t.arguments || {}, null, 2))}</code>
             </div>
             <div class="tool-item-result">
               <span class="tool-item-label">结果：</span>
-              <span class="tool-result-text${t.error ? ' error' : ''}${t.skipped ? ' skipped' : ''}">${escapeHtml(t.result.length > 200 ? t.result.substring(0, 200) + '...' : t.result)}</span>
-              ${t.result.length > 200 ? `<button class="tool-result-expand" data-full="${escapeHtml(t.result)}">展开全部</button>` : ''}
+              <span class="tool-result-text${t.error ? ' error' : ''}${t.skipped ? ' skipped' : ''}">${escapeHtml((t.result || '').length > 200 ? (t.result || '').substring(0, 200) + '...' : (t.result || ''))}</span>
+              ${(t.result || '').length > 200 ? `<button class="tool-result-expand" data-tool-idx="${i}">展开全部</button>` : ''}
             </div>
           </div>
         `).join('')}
@@ -123,18 +123,8 @@ function renderToolSummary(stream, tools) {
   });
 
   stream.toolSummaryEl.querySelectorAll('.tool-result-expand').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const full = btn.dataset.full;
-      const textEl = btn.previousElementSibling;
-      if (btn.textContent === '展开全部') {
-        textEl.textContent = full;
-        btn.textContent = '收起';
-      } else {
-        textEl.textContent = full.substring(0, 200) + '...';
-        btn.textContent = '展开全部';
-      }
-    });
+    const t = tools[Number(btn.dataset.toolIdx)] || {};
+    bindExpandButton(btn, btn.previousElementSibling, t.result || '', 200);
   });
 }
 
@@ -227,7 +217,7 @@ function renderOutputFiles(stream, files) {
     const ext = f.ext || '';
     const previewable = OUTPUT_PREVIEW_EXTS.includes(ext);
     const previewBtn = previewable
-      ? `<button class="of-preview" data-path="${escapeHtml(f.path)}" data-name="${escapeHtml(f.name)}">预览</button>` : '';
+      ? `<button class="of-preview" data-path="${escapeAttr(f.path)}" data-name="${escapeAttr(f.name)}">预览</button>` : '';
     const sizeStr = formatFileSize(f.size);
     const meta = [ext ? ext.toUpperCase() : 'FILE', sizeStr].filter(Boolean).join(' · ');
     return `<div class="output-file-card">
@@ -303,9 +293,9 @@ async function previewOutputFile(path, filename) {
       body.innerHTML = `<div class="cloud-preview-panel">${backBtn}
         <div class="preview-unsupported">
           <strong>${escapeHtml(filename)}</strong><br><br>
-          <span style="color:var(--text-muted);font-size:14px;">${hint}</span><br><br>
+          <span style="color:var(--text-muted);font-size: var(--fs-lg);">${hint}</span><br><br>
           <a class="btn-download" href="/api/files/download?path=${encodeURIComponent(path)}" target="_blank" rel="noopener"
-             style="display:inline-flex;padding:8px 20px;font-size:14px;">下载文件</a>
+             style="display:inline-flex;padding:8px 20px;font-size: var(--fs-lg);">下载文件</a>
         </div></div>`;
     }
   } catch (e) {
@@ -355,7 +345,7 @@ function renderApprovalCard(stream, parsed) {
       ? `<details class="approval-args"><summary>参数</summary><pre>${escapeHtml(argsStr)}</pre></details>`
       : '';
     itemsHtml += `
-      <div class="approval-item" data-item="${escapeHtml(it.item_id)}">
+      <div class="approval-item" data-item="${escapeAttr(it.item_id)}">
         <div class="approval-item-head">
           <span class="approval-tool">${escapeHtml(it.tool)}</span>
           <span class="risk-badge risk-${escapeHtml(risk)}">${RISK_LABELS[risk] || risk}</span>
@@ -468,7 +458,7 @@ function renderApprovalSkipped(stream, parsed) {
 }
 
 function updateThinkArea(stream) {
-  if (state.thinkingMode !== 'high') return;
+  if (!thinkShowsContent()) return;
 
   if (stream.thinkEl.classList.contains('hidden')) {
     stream.thinkEl.classList.remove('hidden');
@@ -499,7 +489,13 @@ function finalizeThinkArea(stream) {
 }
 
 function updateAnswerArea(stream) {
+  // 每次刷新都是整块重建 DOM，来源区的展开状态会被一起冲掉 ——
+  // 用户在流式过程中点开来源，下一个 token 就折回去，看起来像"点了没反应"。
+  // 所以先记下旧节点是否展开，重建后补回同一个 class。
+  const prevRef = stream.answerEl.querySelector('.ref-sources');
+  const refOpen = !!(prevRef && prevRef.classList.contains('open'));
   stream.answerEl.innerHTML = renderContent(stream.answerContent);
+  if (refOpen) setRefSourcesOpen(stream.answerEl.querySelector('.ref-sources'), true);
   stream.answerEl.classList.add('streaming-cursor');
   scrollToBottom();
   // 正文在长高，浮标的「是否贴底」判断和刻度位置都变了。
@@ -511,6 +507,8 @@ function updateAnswerArea(stream) {
 
 function handleStreamEvent(stream, parsed) {
   // 返回: 'done' | 'error' | null
+  // 悬浮头像只关心「在干什么」这一层，翻译在 11c-bot-avatar.js 里
+  botAvatarFloatFromEvent(parsed);
   if (parsed.type === 'error') {
     // 不要把已输出的正文覆盖掉 —— 用户最在意的往往不是"出错了"，
     // 而是"我刚看到的回答没了"。有正文就在后面追加一段中断说明；

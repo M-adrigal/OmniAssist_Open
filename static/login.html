@@ -33,36 +33,43 @@
 
       /* 背景：一张真实拍摄的离焦散景照片，不再用 CSS 拼几何图层。
          时段只叠一层极轻的色调，不影响画面结构与元素丰富度。 */
-      --scene-photo: url('/static/img/bg-light.jpg');
-      --scene-photo-filter: brightness(1.02) saturate(1.04);
+      /* 天光渐变而不是照片：散景照片本身是一堆彩色光斑，
+         不管叠多少层调色，模糊后都是「紫的和蓝的混成一片浑色」。
+         渐变没有纹理，天气层（雨丝）才是画面上唯一锐利的东西——
+         这就是「清澈」的来源。
+         两团柔光给一点方向感，否则纯线性渐变像 PPT 背景。 */
+      --scene-photo:
+        radial-gradient(88% 68% at 20% 8%, rgba(255, 255, 255, 0.62), transparent 62%),
+        radial-gradient(72% 62% at 84% 92%, rgba(190, 219, 249, 0.52), transparent 66%),
+        linear-gradient(158deg, #9ec3e9 0%, #cfe3f6 44%, #f4faff 100%);
       /* 照片上的一层薄白：把背景提到"高调"，白卡片才浮得住 */
-      --scene-veil: linear-gradient(rgba(248, 250, 255, 0.16), rgba(248, 250, 255, 0.16));
+      --scene-veil: linear-gradient(rgba(248, 250, 255, 0.06), rgba(248, 250, 255, 0.06));
       --scene-tint: transparent;
-      --scene-vignette: radial-gradient(132% 96% at 50% 44%, transparent 46%, rgba(18, 28, 56, 0.20) 100%);
+      --scene-vignette: radial-gradient(140% 104% at 50% 44%, transparent 52%, rgba(18, 28, 56, 0.10) 100%);
 
-      /* 玻璃面板：左右同一种材质，只差厚度。
-         右区不是"不透明的白块"，而是同一层玻璃压得更实——否则接缝处会读成两块不同的东西。 */
-      --panel-edge: rgba(255, 255, 255, 0.72);
-      --panel-shadow: 0 30px 80px rgba(16, 26, 54, 0.22), 0 2px 8px rgba(16, 26, 54, 0.08);
-      --panel-form-bg: radial-gradient(620px 280px at 2% -14%, rgba(176, 206, 255, 0.30), transparent 68%),
-                       linear-gradient(180deg, rgba(250, 252, 255, 0.72), rgba(244, 248, 255, 0.86));
+      /* 玻璃面板：单栏卡片，一层薄玻璃。
+         底色 alpha 压到 0.52~0.62——再白就成了实心板，背后那片天和云就白搭了；
+         再透就得靠 backdrop-filter 的模糊把杂点糊掉，否则文字会跟云打架。 */
+      --panel-edge: rgba(255, 255, 255, 0.48);
+      --panel-shadow: 0 28px 72px rgba(16, 26, 54, 0.26), 0 4px 14px rgba(16, 26, 54, 0.10);
+      --panel-form-bg: radial-gradient(620px 280px at 2% -14%, rgba(176, 206, 255, 0.22), transparent 68%),
+                       linear-gradient(180deg, rgba(250, 252, 255, 0.52), rgba(244, 248, 255, 0.62));
       --seam: rgba(16, 34, 68, 0.05);
-      /* 浅色下接缝两侧本来就有 20 级亮度差：把右侧边缘压回与左区同一明度，
-         再由它往右自然回亮——读起来是「折了一道」，不是「拼了一块」 */
       --seam-fade: rgba(16, 34, 68, 0.20);
 
-      /* 左区 */
-      --showcase-bg: linear-gradient(155deg, rgba(214, 233, 255, 0.72) 0%, rgba(233, 228, 255, 0.72) 54%, rgba(206, 243, 240, 0.72) 100%);
-      /* 左区靠接缝一侧压暗：两块玻璃在交界处的明度先接近，接缝才不像一刀切 */
-      --showcase-shade: rgba(16, 34, 68, 0.10);
-      --showcase-lift: radial-gradient(520px 320px at 16% 4%, rgba(255, 255, 255, 0.34), transparent 70%),
-                       radial-gradient(440px 280px at 94% 96%, rgba(255, 255, 255, 0.18), transparent 72%);
+      /* 品牌字色。两栏时叫 showcase-*，现在只服务左上角那一块 */
       --showcase-title: #0f172a;
       --showcase-text: #47536b;
-      --flow-line: rgba(62, 102, 188, 0.38);
-      --flow-dot: rgba(42, 86, 176, 0.52);
-      --flow-dot-fill: #ffffff;
-      --flow-halo: rgba(96, 150, 230, 0.12);
+
+      /* 左上角那块（定位 · 天象 / 日期 · 时间）。文字压在会变的背景上，
+         靠一圈反向光晕把字和底分开：浅色用白晕、深色用黑晕。
+         不用描边——13px 上描边会糊，且亮底上描边本身就是脏边。
+         三档色阶：城市（锚点，最深）→ 天象 → 日期时间。
+         分档只靠 alpha 差 0.08~0.10：差得再多，最浅那档会先糊进天空。 */
+      --meta-text: rgba(14, 23, 44, 0.88);
+      --meta-strong: rgba(8, 15, 32, 0.96);
+      --meta-faint: rgba(14, 23, 44, 0.72);
+      --meta-halo: rgba(255, 255, 255, 0.72);
     }
 
     .dark {
@@ -75,33 +82,31 @@
       --border: #2a2a36;
       --scene-fallback: #06070d;
 
-      --scene-photo: url('/static/img/bg-dark.jpg');
-      --scene-photo-filter: brightness(0.94) saturate(1.06);
+      --scene-photo:
+        radial-gradient(88% 68% at 20% 8%, rgba(120, 155, 215, 0.30), transparent 62%),
+        radial-gradient(72% 62% at 84% 92%, rgba(40, 70, 125, 0.35), transparent 66%),
+        linear-gradient(158deg, #0a1428 0%, #10203a 50%, #16273f 100%);
       --scene-veil: none;
-      --scene-vignette: radial-gradient(132% 96% at 50% 44%, transparent 30%, rgba(0, 0, 0, 0.62) 100%);
+      --scene-vignette: radial-gradient(140% 104% at 50% 44%, transparent 38%, rgba(0, 0, 0, 0.46) 100%);
 
       --panel-edge: rgba(255, 255, 255, 0.10);
-      --panel-shadow: 0 30px 80px rgba(0, 0, 0, 0.66), 0 2px 8px rgba(0, 0, 0, 0.44);
-      /* 原来这里是 88% 的近黑实色，与左侧 60% 的通透玻璃并排，接缝像被切了一刀。
-         压到 74~84% 让同一张照片也能透过来，左轻右重但同源。 */
-      --panel-form-bg: radial-gradient(620px 280px at 2% -14%, rgba(110, 150, 220, 0.12), transparent 68%),
-                       linear-gradient(180deg, rgba(13, 17, 30, 0.70), rgba(9, 12, 21, 0.84));
-      /* 深色下这条 1px 白发丝太扎眼，会把接缝读成"切开"；留 3% 只做玻璃边线的暗示 */
+      --panel-shadow: 0 30px 80px rgba(0, 0, 0, 0.62), 0 2px 8px rgba(0, 0, 0, 0.40);
+      /* 深色下底色不能再透太多：黑底上 alpha 一降，夜景里的灯点会透过卡片
+         变成一层麻点，标题反而更糊。这里靠模糊出力，alpha 只降到 0.60~0.70。 */
+      --panel-form-bg: radial-gradient(620px 280px at 2% -14%, rgba(110, 150, 220, 0.10), transparent 68%),
+                       linear-gradient(180deg, rgba(13, 17, 30, 0.60), rgba(9, 12, 21, 0.70));
       --seam: rgba(255, 255, 255, 0.035);
       --seam-fade: rgba(0, 0, 0, 0.52);
 
-      --showcase-bg: linear-gradient(155deg, rgba(14, 19, 36, 0.58) 0%, rgba(18, 16, 33, 0.58) 54%, rgba(10, 22, 27, 0.58) 100%);
-      --showcase-shade: rgba(3, 5, 12, 0.50);
-      /* 深色下这两团白光必须收掉：照片的亮云 + 34% 白柔光叠在一起，
-         左区会变成一块发灰的雾，跟右区的深蓝黑彻底脱节 */
-      --showcase-lift: radial-gradient(520px 320px at 16% 4%, rgba(255, 255, 255, 0.10), transparent 70%),
-                       radial-gradient(440px 280px at 94% 96%, rgba(150, 180, 255, 0.06), transparent 72%);
       --showcase-title: #eef2ff;
       --showcase-text: #a2aec4;
-      --flow-line: rgba(140, 180, 255, 0.26);
-      --flow-dot: rgba(158, 200, 255, 0.50);
-      --flow-dot-fill: #0f1219;
-      --flow-halo: rgba(120, 170, 255, 0.14);
+
+      /* 深色下三档一起提亮：夜间底景只有 29 的亮度，0.6 的白字直接沉进去。
+         同样是 0.08~0.10 的 alpha 间距，浅色与深色的「层次感」才一致 */
+      --meta-text: rgba(236, 243, 255, 0.90);
+      --meta-strong: rgba(250, 252, 255, 0.98);
+      --meta-faint: rgba(232, 240, 255, 0.74);
+      --meta-halo: rgba(0, 0, 0, 0.62);
     }
 
     * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -141,21 +146,111 @@
 
     .scene-photo {
       position: absolute;
-      inset: -2%;
+      /* 比要模糊的半径多留一圈：模糊会把边缘向内收，inset 太小会露出底色 */
+      inset: -6%;
       background-image: var(--scene-veil), var(--scene-photo);
       background-size: cover;
       background-position: center;
       background-repeat: no-repeat;
-      filter: var(--scene-photo-filter);
-      transition: filter 0.6s ease;
+      /* 场景乘数。brightness/saturate/contrast 都可插值，
+         所以换天象时是平滑过渡，不是硬切。压暗走这里而不是叠黑块：
+         黑块会把暗部一起提亮，局部对比被压平，看着就是「蒙了层纱」。 */
+      filter: brightness(var(--scene-bri, 1))
+              saturate(var(--scene-sat, 1))
+              contrast(var(--scene-con, 1));
+      transition: filter 1.1s ease;
     }
 
-    /* 时段色调：极轻的一层，只在换上/夜里让画面偏一点冷暖 */
-    .scene-tint {
+    /* 底景视频：叠在渐变之上，解码出第一帧才淡入。
+       渐变那层保留不删——视频还没到、素材缺失、系统开了「减少动态效果」、
+       或者用户开了省流量，看到的是渐变而不是一块空白。 */
+    .scene-video {
       position: absolute;
       inset: 0;
-      background: var(--scene-tint);
-      transition: background 0.9s ease;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      opacity: 0;
+      transition: opacity 1.6s ease, filter 1.1s ease;
+      filter: brightness(var(--scene-bri, 1))
+              saturate(var(--scene-sat, 1))
+              contrast(var(--scene-con, 1));
+    }
+    .scene-video.is-ready { opacity: 1; }
+
+    /* 时段与天气的色罩：四层独立纯色，只过渡 opacity。
+       渐变之间无法插值（换过去是硬切），纯色的透明度可以——
+       这是「天气变化时背景平缓过渡」能成立的前提。
+       强度全部由 weather-bg.js 写进 --scene-warm/cool/dim/gray。 */
+    .scene-layer {
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      transition: opacity 1.4s ease;
+      will-change: opacity;
+    }
+    /* 颜色只负责「光是什么色」，不负责「亮不亮」——亮度交给底图滤镜。
+       灰层原来是 #8e9bb3（偏紫），叠上来会把画面拉向紫灰，看着脏；
+       换成更中性的冷灰后，同样的强度读起来是「空气」而不是「污渍」。 */
+    .scene-warm { background: #ffb46e; opacity: var(--scene-warm, 0); }
+    .scene-cool { background: #14306b; opacity: var(--scene-cool, 0); }
+    .scene-gray { background: #9aa8bc; opacity: var(--scene-gray, 0); }
+    .scene-dim  { background: #05070f; opacity: var(--scene-dim, 0); }
+
+    /* 云的阴影：几团很大的柔和云块，只在夜间叠加。
+       白天照片里本来就有云，再叠一层只会脏；夜里没有细节，
+       要靠它把「多云」和「无云」区分开——否则两个夜天一样。
+       用偏亮的灰蓝而不是纯黑：暗天上一块更暗的东西只会像污渍，
+       云是「被城市灯光照亮的低层水汽」，比夜空略亮、更灰。 */
+    .scene-clouds {
+      position: absolute;
+      inset: -8%;
+      opacity: var(--scene-clouds, 0);
+      transition: opacity 1.8s ease;
+      background:
+        radial-gradient(42% 26% at 9% 12%, rgba(150, 165, 196, 0.62), transparent 72%),
+        radial-gradient(34% 24% at 82% 6%, rgba(140, 156, 188, 0.55), transparent 74%),
+        radial-gradient(26% 34% at 95% 58%, rgba(146, 160, 192, 0.48), transparent 76%),
+        radial-gradient(30% 22% at 16% 88%, rgba(138, 152, 184, 0.50), transparent 74%),
+        radial-gradient(38% 20% at 72% 95%, rgba(144, 158, 190, 0.45), transparent 74%);
+    }
+
+    /* 星光：点位由 JS 按云量生成，云越多点越少。
+       放在压暗层之上，否则夜里星星会被一起压没。
+       透明度用独立变量：密度只控制点数，不能同时把整层调淡。 */
+    .scene-stars {
+      position: absolute;
+      inset: 0;
+      opacity: var(--scene-star-opacity, 0);
+      transition: opacity 1.6s ease;
+      background-repeat: no-repeat;
+    }
+
+    /* 降水层：雨丝与雪花，由 weather-fx.js 逐帧画在 canvas 上。
+       透明度由 JS 按天象浓度写，过渡放在 CSS——
+       「从无雨到小雨」应当是淡入，不是突然多出一片雨。
+       放在星光之上：雨落在镜头前，星星在镜头后。 */
+    .scene-precip {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      opacity: 0;
+      transition: opacity 1.2s ease;
+    }
+
+    /* 云影缓慢平移。静止的云团看着像贴图，动起来才有「天在变」的意思。
+       140 秒走完半程：比这快会让人分心，比这慢看不出在动。 */
+    @keyframes sceneCloudDrift {
+      from { transform: translate3d(-2.4%, 1.0%, 0); }
+      to   { transform: translate3d(2.4%, -1.0%, 0); }
+    }
+    .scene-clouds { animation: sceneCloudDrift 140s ease-in-out infinite alternate; }
+
+    /* 系统开了「减少动态效果」就不动：登录页的装饰不值得让晕动症用户难受。 */
+    @media (prefers-reduced-motion: reduce) {
+      .scene-clouds { animation: none; }
+      .scene-precip { transition: none; }
     }
 
     /* 暗角：把视线收回中间的面板 */
@@ -165,63 +260,147 @@
       background: var(--scene-vignette);
     }
 
-    body.time-morning   { --scene-tint: linear-gradient(160deg, rgba(255, 190, 122, 0.10), transparent 56%); }
-    body.time-noon      { --scene-tint: linear-gradient(160deg, rgba(160, 205, 255, 0.07), transparent 56%); }
-    body.time-afternoon { --scene-tint: linear-gradient(160deg, rgba(96, 165, 250, 0.08), transparent 56%); }
-    body.time-evening   { --scene-tint: linear-gradient(160deg, rgba(251, 146, 60, 0.12), transparent 58%); }
-    body.time-night     { --scene-tint: linear-gradient(160deg, rgba(22, 34, 74, 0.22), rgba(6, 10, 26, 0.14) 66%); }
-    .dark body.time-morning   { --scene-tint: linear-gradient(160deg, rgba(126, 74, 32, 0.16), transparent 56%); }
-    .dark body.time-noon      { --scene-tint: linear-gradient(160deg, rgba(28, 54, 96, 0.14), transparent 56%); }
-    .dark body.time-afternoon { --scene-tint: linear-gradient(160deg, rgba(18, 40, 84, 0.16), transparent 56%); }
-    .dark body.time-evening   { --scene-tint: linear-gradient(160deg, rgba(104, 44, 38, 0.18), transparent 58%); }
-    .dark body.time-night     { --scene-tint: linear-gradient(160deg, rgba(6, 10, 28, 0.34), rgba(2, 4, 12, 0.26) 66%); }
+    /* 时段色不再由 body 上的 time-* 类决定：改为天气接口返回的 is_day
+       加上本地时钟一起算，由 weather-bg.js 写入上面四个色罩的透明度。 */
+
+    /* ---------- 左上角：定位 · 天象 / 日期 · 时间 ----------
+       两行。上行是「在哪、外面什么样」，下行是「什么时候」——
+       拆开是因为四段挤一行会变成一串等权重的字；两行才能让城市当视觉起点。
+       不套卡片、不加分隔框：它是压在画面上的状态，不是一块面板。 */
+    .scene-meta {
+      position: fixed;
+      top: 30px;
+      left: 34px;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      line-height: 1;
+      letter-spacing: 0.02em;
+      color: var(--meta-text);
+      text-shadow: 0 1px 12px var(--meta-halo), 0 0 2px var(--meta-halo);
+      /* 不挡点击：它悬在背景上，底下可能有任何东西 */
+      pointer-events: none;
+      /* 拿到天气再淡入。先显示「北京」再跳成「宜春」比晚半秒出现更糟 */
+      opacity: 0;
+      transition: opacity 0.55s ease;
+    }
+    .scene-meta.is-on { opacity: 1; }
+
+    .scene-meta .m-row {
+      display: flex;
+      align-items: center;
+      min-height: 16px;
+    }
+    /* 定位与天象各自「图标 + 文字」成组，组内间距比段间距小，
+       视线才会读成两块，而不是四个并列的词 */
+    .scene-meta .m-place,
+    .scene-meta .m-cond {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+    }
+    /* 图标比文字高一档（16px 对 13px）是通行的比例：
+       等号等宽时图标会显得缩在字里，认不出来 */
+    .scene-meta .m-icon {
+      display: flex;
+      width: 16px;
+      height: 16px;
+      flex: none;
+      /* 图标不参与三档色阶，各自跟自己旁边那段文字同色：
+         图钉配城市（最深），天象图标配「晴 18°」。
+         以前图标继承整块的 --meta-text、再压 0.9 透明度，两个都比旁边的字淡一档，
+         远看像两个没加载完的占位符。 */
+      color: var(--meta-text);
+      /* 文字有描边光晕，图标没有——亮背景上图标会先糊掉，补一层投影拉平 */
+      filter: drop-shadow(0 1px 6px var(--meta-halo));
+    }
+    .scene-meta .m-place .m-icon { color: var(--meta-strong); }
+    /* 16px 显示 = viewBox 24 的 0.67 倍，1.6 的描边落下来只有 1.07 CSS px，
+       浅底上被抗锯齿吃掉一半。抬到 1.85（≈1.23px）才和 600 字重的城市对得上。
+       这条写在 svg 上，云里那个 g 自带的 1.95 不受影响。 */
+    .scene-meta .m-icon > svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+      stroke-width: 1.85;
+    }
+
+    .scene-meta .m-city {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--meta-strong);
+      /* 长城市名（"阿拉善盟"）不许把整行撑开，也不能在圆点前折行 */
+      max-width: 12em;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    /* 分段圆点。用元素而不是文字 `·`：这样能单独调大小和间距，
+       且隐藏某一段时只藏圆点、不用改文案 */
+    .scene-meta .m-sep {
+      width: 3px;
+      height: 3px;
+      margin: 0 9px;
+      border-radius: 50%;
+      background: currentColor;
+      opacity: 0.42;
+      flex: none;
+    }
+    .scene-meta .m-sky { font-size: 13px; color: var(--meta-text); }
+
+    /* 下行比上行小一档、浅一档：日期时间是要查的，不是要看的。
+       时间用等宽数字，分钟跳动时整行不会左右抖 */
+    .scene-meta .m-row-sub {
+      font-size: 12px;
+      letter-spacing: 0.03em;
+      color: var(--meta-faint);
+    }
+    .scene-meta .m-time { font-variant-numeric: tabular-nums; }
+    /* 天气接口没回来时藏掉定位与天象，只留日期时间——
+       0 值（offline 会回 temp=null、sky=clear）不能当成「晴 0°」显示 */
+    .scene-meta [hidden] { display: none; }
 
     /* ============================================================
        登录面板
        ============================================================ */
     .login-container {
       display: flex;
-      width: 940px;
+      flex-direction: column;
+      width: 420px;
       max-width: 100%;
-      min-height: 560px;
-      backdrop-filter: blur(26px) saturate(140%);
-      -webkit-backdrop-filter: blur(26px) saturate(140%);
+      min-height: 540px;
+      /* 背景从「一片雾面玻璃」往「更透的一层」调：模糊加大到 44px，底色 alpha 降下来。
+         模糊半径和透明度是一对——只降透明度，背后杂乱的光斑会透出来；只加模糊，
+         画面又回到第二期那种"蒙了层纱"。两个一起动才是「透而干净」。 */
+      backdrop-filter: blur(44px) saturate(135%);
+      -webkit-backdrop-filter: blur(44px) saturate(135%);
       border-radius: 20px;
       box-shadow: var(--panel-shadow);
       overflow: hidden;
       position: relative;
       z-index: 1;
       border: 1px solid var(--panel-edge);
+      /* 不居中：靠到画面右侧，左侧整片留景。
+         之前用 `left: Nvw` 做「居中再偏移」，错在偏移量加在固定的一半宽度上：
+         窗口 1626 宽时居中位置已经在 603，再推 200 也只到画面 2/3。
+         改成 auto 左边距吃满剩余空间 + 右侧留白按视口比例走，
+         卡片右边缘恒在 94.3% 处，1280~2560 之间都是同一个构图。
+         减 24 是扣掉 body 的 padding，否则右边距会多出这一截。 */
+      margin-left: auto;
+      margin-right: calc(5.7vw - 24px);
     }
 
-    /* ---------- 左：一条从"下达"到"产出"的动线 ---------- */
-    .login-showcase {
-      flex: 1.05;
-      background: var(--showcase-bg);
-      display: flex;
-      flex-direction: column;
-      padding: 40px 38px 38px;
-      position: relative;
-      overflow: hidden;
-      /* 接缝一侧的暗部，与右区左侧的内阴影对接，合成一道"折光"。
-         范围要够宽：照片的亮斑正好落在左区右下角，压窄了会形成一条亮边贴着接缝。 */
-      box-shadow: inset -104px 0 88px -58px var(--showcase-shade);
-    }
-    /* 展示区自身一层柔光，让半透明底色有明暗，不像贴了块色板 */
-    .login-showcase::before {
-      content: '';
-      position: absolute;
-      inset: 0;
-      background: var(--showcase-lift);
-      pointer-events: none;
-    }
-    .login-showcase > * { position: relative; }
-
+    /* ---------- 品牌：卡片左上角 ---------- */
     .show-brand {
       display: flex;
       align-items: center;
       gap: 12px;
       flex-shrink: 0;
+      /* 品牌块与"欢迎回来"之间只留这一道距：两者是一组（谁在登录 + 登进哪），
+         再空就会读成两个不相干的区块 */
+      margin-bottom: 26px;
     }
     /* 标志：全向环（Omni）+ 中心核心。缺口留在右下，对应"向外交付"。
        不用字母缩写方块——那是占位做法，缩到 28px 就成了两个糊字。 */
@@ -260,94 +439,27 @@
       line-height: 1.3;
     }
 
-    /* 标题 + 动线 + 交付形态 是一个整体，居中落在品牌下方。
-       以前标题固定 50px、动线又被推到最底，中间空出 130px 的洞，整列像是没排完。 */
-    .show-copy {
-      margin-top: auto;
-      margin-bottom: auto;
-      min-width: 0;
-    }
-
-    .show-headline {
-      font-size: 31px;
-      font-weight: 700;
-      line-height: 1.36;
-      color: var(--showcase-title);
-      letter-spacing: -0.4px;
-      flex-shrink: 0;
-    }
-
-    /* 流程：一条竖线串起三步，终点落在产出的文件上 */
-    .show-flow {
-      list-style: none;
-      position: relative;
-      margin-top: 34px;
-      padding-left: 28px;
-    }
-    .show-flow::before {
-      content: '';
-      position: absolute;
-      left: 10px;
-      top: 21px;
-      /* 止于最后一颗圆点的下沿：线再往下延伸就会悬空怼到交付形态那一行上 */
-      bottom: 15px;
-      width: 1px;
-      background: var(--flow-line);
-    }
-    .show-flow-item {
-      position: relative;
-      padding: 11px 0;
-      font-size: 13.5px;
-      line-height: 20px;
-      color: var(--showcase-title);
-      letter-spacing: 0.1px;
-    }
-    .show-flow-item::before {
-      content: '';
-      position: absolute;
-      left: -24px;
-      top: 15px;
-      width: 12px;
-      height: 12px;
-      border-radius: 50%;
-      background: var(--flow-dot-fill);
-      border: 1px solid var(--flow-dot);
-    }
-    /* 最后一步填实：动线走到这里就结束了。
-       末尾不再挂"产出格式"那行之后，靠这颗实心点收束，不需要再加文字。 */
-    .show-flow-item:last-child::before {
-      background: var(--flow-dot);
-      box-shadow: 0 0 0 3px var(--flow-halo);
-    }
-
-    /* 动线自己收尾，末尾不再挂"产出格式"这类说明。
-       试过具体文件名（被读成假数据）、四个格式徽章（被读成四个按钮）、
-       一行"产出 Word/Excel/PPT/PDF"（普通），都属于"讲产品能产出什么"——
-       左边要说的是"怎么用"，不是"会给你什么"。 */
-
-    /* ---------- 右：表单 ---------- */
+    /* ---------- 表单 ---------- */
     .login-form {
       flex: 1;
       display: flex;
       flex-direction: column;
-      justify-content: center;
-      padding: 48px 44px;
+      /* 品牌在左上角锚住，整列从顶部开始排；垂直居中会让 logo 飘到半空，
+         和"左上角"的定位打架 */
+      justify-content: flex-start;
+      padding: 34px 34px 34px;
       min-width: 0;
       position: relative;
       background: var(--panel-form-bg);
-      /* 接缝：一条极细的线 + 从线往右晕开的暗部。
-         只有一根 1px 实线时，两块板是"拼"起来的；加一层衰减阴影才像一块板被折了一道。 */
-      box-shadow: inset 76px 0 62px -52px var(--seam-fade),
-                  inset 1px 0 0 var(--seam);
     }
 
-    /* 表单标题比左侧标题低一档：两边同号同粗时，视线会先在两块"大标题"之间来回跳 */
+    /* 标题与品牌同处上半区，字号比品牌名大一档即可；
+       原来的"比左侧大标题低一档"是两栏时的事，单栏后不再有对照物 */
     .login-form h1 {
       font-size: 22px;
       font-weight: 700;
       letter-spacing: -0.3px;
-      /* 副标题删掉后，标题与第一个字段之间靠这一个值定距 */
-      margin-bottom: 32px;
+      margin-bottom: 24px;
     }
 
     .form-group {
@@ -586,40 +698,81 @@
       text-align: center;
     }
 
-    /* 窄屏：展示区收起为一条品牌带，不占整屏 */
+    /* 窄屏：没有"往右让出画面"的余地了，回中 */
     @media (max-width: 900px) {
       .login-container {
-        flex-direction: column;
+        margin-left: auto;
+        margin-right: auto;
         width: 100%;
-        max-width: 460px;
+        max-width: 400px;
         min-height: auto;
       }
-      /* 收成一条品牌带：不再有"左右"，接缝的暗部换成一条底边发丝线 */
-      .login-showcase { padding: 26px 26px 22px; flex: none; box-shadow: inset 0 -1px 0 var(--seam); }
-      .show-copy { display: none; }
       .login-form { padding: 28px 26px 30px; }
+      /* 卡片居中的时候，左上角就没地方放了——它会压在卡片顶角上。
+         挪到页面底部居中：那里除了地面什么都没有。
+         两行都要居中，所以要 align-items 而不是 justify-content（列方向）。 */
+      .scene-meta {
+        top: auto;
+        bottom: 14px;
+        left: 0;
+        right: 0;
+        align-items: center;
+      }
+      .scene-meta .m-row { justify-content: center; }
     }
 
-    @media (max-height: 640px) and (min-width: 901px) {
-      .login-container { min-height: 480px; }
-      .login-showcase { padding: 28px 30px; }
-      .show-headline { font-size: 22px; }
-      .show-flow { margin-top: 20px; }
-      .show-flow-item { padding: 8px 0; }
-      .login-form { padding: 32px 38px; }
-      .login-form h1 { margin-bottom: 22px; }
+    /* 矮屏：卡片高度按内容走，别硬撑 540 把登录按钮挤出视口（body 是 overflow:hidden，挤出去就点不到了） */
+    @media (max-height: 680px) {
+      .login-container { min-height: auto; }
+      .login-form { padding: 26px 30px 28px; }
+      .form-brand, .show-brand { margin-bottom: 18px; }
+      .login-form h1 { margin-bottom: 18px; }
+      .form-group { margin-bottom: 14px; }
     }
   </style>
 </head>
 <body>
   <div class="scene" aria-hidden="true">
     <div class="scene-photo"></div>
-    <div class="scene-tint"></div>
+    <video class="scene-video" id="scene-video" muted loop playsinline preload="none" aria-hidden="true"></video>
+    <div class="scene-layer scene-warm"></div>
+    <div class="scene-layer scene-cool"></div>
+    <div class="scene-layer scene-gray"></div>
+    <div class="scene-layer scene-dim"></div>
+    <div class="scene-clouds" id="scene-clouds"></div>
+    <div class="scene-stars" id="scene-stars"></div>
+    <canvas class="scene-precip" id="scene-precip"></canvas>
     <div class="scene-vignette"></div>
   </div>
 
+  <!-- 左上角：定位 + 天象 / 日期 + 时间。定位与天象等接口回来才显示，日期时间先上 -->
+  <div class="scene-meta" id="scene-meta" aria-label="当前时间与天气">
+    <div class="m-row">
+      <span class="m-place" id="m-place" hidden>
+        <!-- 定位图标是固定的，直接写在页面里；天象图标随天气变，由脚本注入 -->
+        <span class="m-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/>
+            <circle cx="12" cy="10" r="3"/>
+          </svg>
+        </span>
+        <span class="m-city" id="m-city"></span>
+      </span>
+      <span class="m-sep" id="m-sep-cond" hidden></span>
+      <span class="m-cond" id="m-cond" hidden>
+        <span class="m-icon" id="m-sky-icon" aria-hidden="true"></span>
+        <span class="m-sky" id="m-sky"></span>
+      </span>
+    </div>
+    <div class="m-row m-row-sub">
+      <span class="m-date" id="m-date"></span>
+      <span class="m-sep"></span>
+      <span class="m-time" id="m-time"></span>
+    </div>
+  </div>
+
   <div class="login-container">
-    <div class="login-showcase">
+    <div class="login-form">
       <div class="show-brand">
         <div class="show-logo">
           <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="OmniAssist">
@@ -643,19 +796,6 @@
         </div>
       </div>
 
-      <div class="show-copy">
-        <h2 class="show-headline">把一句话<br>变成一份能交付的成果</h2>
-
-        <ol class="show-flow">
-          <li class="show-flow-item">自然语言下达任务</li>
-          <li class="show-flow-item">沙箱内执行工具与脚本</li>
-          <li class="show-flow-item">敏感操作经审批后执行</li>
-        </ol>
-
-      </div>
-    </div>
-
-    <div class="login-form">
       <h1 id="greeting">欢迎回来</h1>
       <div class="form-group">
         <label for="username">用户名</label>
@@ -693,27 +833,21 @@
       const hour = new Date().getHours();
       const greetingEl = document.getElementById('greeting');
 
-      let timeClass = '';
+      // 问候语按本地时段变。背景色调不在这里定：它还要参考实时天气，
+      // 统一交给 weather-bg.js（那里用天气接口的 is_day + 本地时钟一起算）。
       let greeting = '';
       if (hour >= 5 && hour < 11) {
         greeting = '早上好，欢迎回来';
-        timeClass = 'time-morning';
       } else if (hour >= 11 && hour < 13) {
         greeting = '中午好，欢迎回来';
-        timeClass = 'time-noon';
       } else if (hour >= 13 && hour < 18) {
         greeting = '下午好，欢迎回来';
-        timeClass = 'time-afternoon';
       } else if (hour >= 18 && hour < 20) {
         greeting = '傍晚好，欢迎回来';
-        timeClass = 'time-evening';
       } else {
         greeting = '晚上好，欢迎回来';
-        timeClass = 'time-night';
       }
       greetingEl.textContent = greeting;
-      // 时段只加在 body 上：色调层统一由 --scene-tint 驱动，背景照片不跟着换
-      document.body.classList.add(timeClass);
 
       function applyTheme() {
         const saved = localStorage.getItem('theme');
@@ -886,6 +1020,95 @@
         btnLogin.textContent = '登录';
       }
     }
+  </script>
+
+  <script src="/static/js/weather-video-manifest.js"></script>
+  <script src="/static/js/weather-fx.js"></script>
+  <script src="/static/js/weather-bg.js"></script>
+  <script>
+    /* 天气背景 + 左上角那行（定位 · 时间 · 天象）。
+       首帧先按本地时间上色、先显示时间，不等网络；随后叠加实时天气。
+       接口不可用时静默保持当前画面——登录页不该因为天气服务抖动而出现异常提示。 */
+    (function () {
+      var WB = window.WeatherBackground;
+      if (!WB) return;
+
+      var root = document.getElementById('scene-meta');
+      var placeEl = document.getElementById('m-place');
+      var cityEl = document.getElementById('m-city');
+      var sepCond = document.getElementById('m-sep-cond');
+      var condEl = document.getElementById('m-cond');
+      var skyIconEl = document.getElementById('m-sky-icon');
+      var skyEl = document.getElementById('m-sky');
+      var dateEl = document.getElementById('m-date');
+      var timeEl = document.getElementById('m-time');
+
+      // 观测地 UTC 偏移（秒）。null 表示用访客本机时间
+      var offset = null;
+
+      function renderClock() {
+        var t = WB.clockText(offset);
+        if (timeEl.textContent !== t) timeEl.textContent = t;
+        var d = WB.dateText(offset);
+        if (dateEl.textContent !== d) dateEl.textContent = d;
+      }
+
+      /* 图标按天象换。只在变化时重写 innerHTML——
+         每 5 分钟刷一次 DOM 会让图标闪一下，虽然几乎看不见，但没必要 */
+      function renderIcon(sky) {
+        if (skyIconEl.dataset.sky === sky) return;
+        skyIconEl.dataset.sky = sky || '';
+        var body = sky ? WB.skyIcon(sky) : '';
+        skyIconEl.innerHTML = body
+          ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"'
+            + ' stroke-linecap="round" stroke-linejoin="round">' + body + '</svg>'
+          : '';
+      }
+
+      function renderWeather(data) {
+        /* offline 是「连定位都失败，用默认城市兜底」：那时的城市是北京、天象是 clear，
+           全是占位值。把占位当真实数据写出来，比空着更糟——访客会以为自己在北京晴天。
+           degraded 是「位置查到了、天气取不到」：城市是真的，只是天况空着。 */
+        var located = !!data && data.source !== 'offline';
+
+        var city = (located && data.city) ? String(data.city).trim() : '';
+        cityEl.textContent = city;
+        placeEl.hidden = !city;
+
+        /* 没有温度就不显示天气段。天象名单独摆出来是没有信息量的——
+           「晴」不说明此刻冷还是热，而占位的 clear 会让人以为查到了。
+           温度是「这一档数据真的取到了」的唯一凭据（degraded 时它是 null）。 */
+        var sky = (located && data.sky) ? data.sky : '';
+        var temp = (located && typeof data.temp === 'number' && isFinite(data.temp))
+          ? Math.round(data.temp) : null;
+        var label = (sky && temp !== null) ? WB.skyLabel(sky) : '';
+        skyEl.textContent = label ? label + ' ' + temp + '°' : '';
+        condEl.hidden = !label;
+        renderIcon(label ? sky : '');
+        // 只有「两块都在」时才需要中间那个圆点，否则它右侧悬空
+        sepCond.hidden = !(city && label);
+      }
+
+      /* 天气接口只在 live/cache/stale 时带时区。offline 的 utc_offset 是 0，
+         直接拿来算偏移会让时间跳到 UTC——所以按 timezone 字段是否为空来判断。 */
+      function syncClock(data) {
+        offset = (data && data.timezone && typeof data.utc_offset === 'number')
+          ? data.utc_offset : null;
+        renderClock();
+      }
+
+      renderClock();
+      root.classList.add('is-on');
+      // 20 秒一次：分钟边界最多晚 20 秒，但只比对一次字符串，代价可以忽略
+      setInterval(renderClock, 20000);
+
+      WB.start({
+        onUpdate: function (data) {
+          syncClock(data);
+          renderWeather(data);
+        }
+      });
+    })();
   </script>
 </body>
 </html>

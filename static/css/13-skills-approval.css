@@ -14,7 +14,7 @@
   background: transparent;
   color: var(--text-secondary);
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 500;
   margin-bottom: 0;
   transition: color .18s, background .18s;
@@ -41,7 +41,7 @@
 /* 技能名与说明之间留出真正的行距：只差 2px 会读成同一行 */
 .skill-desc {
   margin-top: 5px !important;
-  font-size: 12.5px !important;
+  font-size: var(--fs-sm) !important;
   color: var(--text-secondary) !important;
   opacity: .8 !important;
 }
@@ -54,7 +54,7 @@
 }
 .skill-item .skill-name {
   font-weight: 500;
-  font-size: 13.5px;
+  font-size: var(--fs-base);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -63,7 +63,7 @@
 /* 技能名旁的小标签：脚本数 / 来源（文件/数据库） */
 .skill-meta {
   font-weight: 400;
-  font-size: 11px;
+  font-size: var(--fs-xs);
   line-height: 1;
   color: var(--text-muted);
   background: var(--surface-sunken-strong);
@@ -80,7 +80,7 @@
 .skill-toggle:disabled,
 .btn-preview:disabled { cursor: not-allowed; opacity: .6; }
 .skill-item .skill-desc {
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
   margin-top: 2px;
   white-space: nowrap;
@@ -129,11 +129,27 @@
   background: var(--bg);
   color: var(--text-muted);
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   white-space: nowrap;
   transition: border-color .2s, color .2s;
 }
 .btn-preview:hover { border-color: var(--accent); color: var(--accent); }
+
+/* 技能详情：之前 description 与分区标题都没写字号，吃浏览器默认 16/20px，
+   紧挨着的 pre 却是 12px —— 一屏里三种尺寸，就是"大小不一"的来源。
+   现在整块显式走字号阶梯：标题 lg、正文 base、辅助 sm。 */
+.skill-preview-section { margin-bottom: 14px; }
+.skill-preview-section > p {
+  font-size: var(--fs-base);
+  line-height: 1.6;
+  margin: 0;
+}
+.skill-preview-section h4 {
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  color: var(--text-primary);
+  margin: 0 0 8px;
+}
 
 /* 技能预览代码块 */
 .skill-preview-script {
@@ -146,16 +162,20 @@
   margin: 0;
   padding: 8px 12px;
   background: var(--bg-hover);
-  font-size: 13px;
+  font-size: var(--fs-base);
   border-bottom: 1px solid var(--border);
 }
+/* 代码块不再自己限高：之前 pre 300px + 外层 60vh 双层滚动，长说明被截在
+   两层滚动之间，看着像"显示不全"。现在整块内容由弹窗 body 单一滚动，
+   pre-wrap 让长行折行，横向也不截。 */
 .skill-preview-script pre {
   margin: 0;
   padding: 12px;
-  font-size: 12px;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
   line-height: 1.5;
-  max-height: 300px;
-  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   background: var(--bg);
   color: var(--text);
 }
@@ -210,11 +230,11 @@
   gap: 8px;
   padding: 10px 14px;
   font-weight: 600;
-  font-size: 14px;
+  font-size: var(--fs-lg);
   background: rgba(229, 72, 77, 0.08);
   border-bottom: 1px solid var(--border, #eee);
 }
-.approval-icon { font-size: 16px; }
+.approval-icon { font-size: var(--fs-xl); }
 .approval-items { padding: 10px 14px; display: flex; flex-direction: column; gap: 10px; }
 .approval-item {
   border: 1px solid var(--border, #eee);
@@ -223,9 +243,9 @@
   background: var(--bg, #fff);
 }
 .approval-item-head { display: flex; align-items: center; gap: 8px; }
-.approval-tool { font-weight: 600; font-size: 13px; }
+.approval-tool { font-weight: 600; font-size: var(--fs-base); }
 .risk-badge {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   padding: 1px 8px;
   border-radius: 10px;
   color: #fff;
@@ -236,18 +256,18 @@
 .risk-exec { background: #e5484d; }
 .risk-admin { background: #9c27b0; }
 .resolved-badge {
-  font-size: 11px;
+  font-size: var(--fs-xs);
   padding: 1px 8px;
   border-radius: 10px;
   margin-left: auto;
 }
 .resolved-badge.ok { background: #4caf50; color: #fff; }
 .resolved-badge.no { background: #9e9e9e; color: #fff; }
-.approval-desc { font-size: 12px; color: var(--text-dim, #666); margin: 6px 0; }
+.approval-desc { font-size: var(--fs-sm); color: var(--text-dim, #666); margin: 6px 0; }
 
 /* 参数折叠区：入口要一眼能看见（11px 灰字会淹没在按钮堆里），
    展开后的代码块要有明确边界，否则参数读起来像"飘"在卡片上。 */
-.approval-args { font-size: 12px; color: var(--text-secondary); margin: 2px 0 0; }
+.approval-args { font-size: var(--fs-sm); color: var(--text-secondary); margin: 2px 0 0; }
 .approval-args summary {
   cursor: pointer;
   user-select: none;
@@ -288,7 +308,7 @@
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-all;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.6;
   color: var(--text-primary);
 }
@@ -300,7 +320,7 @@
   border-radius: 6px;
   background: var(--bg, #fff);
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--fs-base);
   transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
 .approval-actions button:hover:not(:disabled) { background: var(--bg-hover, #f0f0f0); }
@@ -315,7 +335,7 @@
 
 .approval-status {
   margin-top: 6px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-dim, #888);
   min-height: 16px;
 }

@@ -1,0 +1,546 @@
+/* 20-bot-avatar.css
+ * 形象（open-bot-avatar 引擎，脚本见 js/11c-bot-avatar.js 与 js/11d-avatar-panel.js）。
+ * 引擎自己画在 canvas 上，这里只管占位、尺寸与面板排版。
+ */
+
+/* 滤镜定义容器（index.html 里 body 的第一个子元素）。
+   必须 position:absolute —— 它是 inline 的 0×0 svg，留在普通流里照样会撑出一个
+   行盒（实测 18px），把整个 #app 往下推，#app 又是 height:100vh，于是底部被切掉
+   一截，表现就是「整页偏移、底部文字只露一半」。 */
+.bot-avatar-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* 外观的四个开关。挂在 html = 全站，挂在 #av-preview = 面板草稿（覆盖继承值）。
+ * 用变量而不是 data 属性：变量能被内层覆盖，属性选择器会因为 html 和预览同时
+ * 带着不同值而两套规则一起命中。 */
+:root {
+  --av-scale: 1;
+  /* 「跟随主题」的底色：主题色淡淡染一层。不能直接用 --bg-secondary ——
+     展台自己就是这个色，选了「圆形」却什么都没出现，像是坏了。
+     定义只在这里一处；脚本在没选底色时把 --av-bg-color 指到它上面。 */
+  --av-bg-auto: color-mix(in srgb, var(--accent) 22%, var(--bg-secondary));
+  --av-bg-color: var(--av-bg-auto);
+  --av-bg-radius: 0;
+  --av-bg-display: none;
+}
+
+.bot-avatar-host {
+  /* 欢迎页基准 112，悬浮 72，预览 200 —— 三处都乘同一个倍率。缩小时不塌、
+     放大时不会被裁：展台那条用 max() 跟着长。窄屏/矮窗口见末尾 media。 */
+  width: calc(112px * var(--av-scale, 1));
+  height: calc(112px * var(--av-scale, 1));
+  display: block;
+  position: relative;
+  /* 不裁：绒刺和高光会越出画布框几步，overflow:hidden 会削平 */
+  overflow: visible;
+}
+
+/* ===== 背景框 =====
+ * 用户明确要的「框」，与早先那个「方形描边」bug 不是一回事：那个是照着宿主
+ * 方框给不规则气泡画了一圈直角边，这个是主动选的底色块。
+ * 无背景时 display:none —— 纯透明，连描边都不留。
+ */
+.bot-avatar-host::before {
+  content: '';
+  display: var(--av-bg-display, none);
+  position: absolute;
+  inset: 0;
+  border-radius: var(--av-bg-radius, 0);
+  background: var(--av-bg-color, transparent);
+  /* 浅色主题下白底落在浅色展台上会看不见边界，补一条极淡内描边 */
+  box-shadow: inset 0 0 0 1px rgba(127, 127, 127, 0.18);
+  pointer-events: none;
+}
+
+/* ===== 材质 =====
+ * 平涂 / 毛绒 / 玻璃都是引擎 0.5 的原生材质，由 JS 传材质值给 mountAvatar，
+ * 不在这里叠 CSS 滤镜。0.4 时代用 SVG 滤镜凑过玻璃：半透明 + 假高光 + 投影，
+ * 与官方演示差很远（用户：「玻璃的质感还是有问题」），已整体移除。
+ *
+ * 投影 / 光晕属于「这颗头像摆在哪」，不属于材质：展台与欢迎页没有投影，
+ * 悬浮球的投影三种材质共用一条规则。别再往材质规则里加带半径的 shadow / blur，
+ * 否则「切换质感，模糊也跟着变」会回来。
+ */
+.bot-avatar-host canvas {
+  filter: none;
+}
+/* 毛绒但拿不到 WebGL2：引擎静默降级成平面，用噪声位移补一层绒边兜底。
+ * 玻璃降级就让它平着，不再用 CSS 凑假玻璃。 */
+.bot-av-fuzz canvas {
+  filter: url(#bot-avatar-fuzz);
+}
+/* 形状库的缩略图只用来认形状，不吃材质、不吃背景、也不吃尺寸倍率。
+   thumb 不是 .bot-avatar-host，上面的材质规则本来就不命中，这里只是兜底。 */
+.av-preset-thumb canvas {
+  filter: none;
+  opacity: 1;
+}
+
+/* 头像本身就是「设置形象」的入口：可点，但**不给悬停描边**。
+   形象轮廓是不规则气泡，宿主却是 112px 的方框——描边是照着宿主的方框画的，
+   于是头像四周会多出一圈带直角的淡蓝框，浅色主题下像残留的占位框
+   （用户反馈「形象外部隐约有个正方形的框」）。点进去就是形象面板，
+   这个框没有换来任何信息。也不做缩放：缩放会让引擎的朝外姿态跟着抖。 */
+.welcome-logo.has-bot-avatar {
+  cursor: pointer;
+}
+
+/* ===== 执行态悬浮头像 =====
+   挂在标题栏下沿：绝对定位不参与 flex 计算，所以标题栏高度不变，
+   展开/收起侧栏、换标题都不会让消息区跳一格。 */
+.chat-bot-float {
+  position: absolute;
+  /* 水平居中：标题栏内容左右不对称（左边是标题、右边是按钮组），用 50% 居中才是
+     视觉上的中间；不跟着侧栏展开/收起改 left（那会让它跳一格）。 */
+  left: 50%;
+  /* 整颗落在标题栏下沿之外（-66px = 64 高 + 2px 间隙），正好占满消息区
+     68px 的顶部留白。原先 -24px 会让上沿钻进标题栏 10px，被那条分隔线
+     从中间切一刀，看着像半个头。 */
+  /* -74px = 72 高 + 2px 间隙。三个数同一倍率，放大时仍贴着标题栏下沿，
+     不会一头钻进标题栏被分隔线切开。消息区顶部留白由 padding 承担，不在这里。 */
+  bottom: calc(-74px * var(--av-scale, 1));
+  width: calc(72px * var(--av-scale, 1));
+  height: calc(72px * var(--av-scale, 1));
+  z-index: 6;
+  opacity: 0;
+  /* 用 visibility 而不是 display：隐藏时仍占位、仍能取到尺寸，
+     挂载那一帧 clientWidth 才不会算成 0（引擎按 host 宽建 canvas） */
+  visibility: hidden;
+  /* 居中位移必须和动画位移写在一起：分开写（一条 left 一条 transform）时
+     浏览器只认最后声明的 transform，居中会丢。 */
+  transform: translate(-50%, -5px) scale(0.9);
+  transform-origin: 50% 0;
+  transition: opacity 0.26s ease, transform 0.26s cubic-bezier(0.22, 1.2, 0.36, 1),
+              visibility 0s linear 0.26s;
+  pointer-events: none;
+}
+.chat-bot-float.on {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0);
+  transition-delay: 0s;
+  /* 可拖、可点：隐藏时不吃事件，浮出来才接管指针。
+     touch-action:none 让触屏拖动不被页面滚动抢走。 */
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+.chat-bot-float.dragging {
+  /* 拖动要跟手：位置每帧都在变，过渡会把头像拖在指针后面 */
+  transition: none;
+  cursor: grabbing;
+}
+
+.chat-bot-float .bot-avatar-host {
+  width: calc(72px * var(--av-scale, 1));
+  height: calc(72px * var(--av-scale, 1));
+  /* 不裁：转身、起跳时边缘会短暂越出画布边界 */
+  overflow: visible;
+}
+
+/* 常驻之后，正文会从它下面滚过去（消息区顶部那 68px 是容器内边距，不是固定栏），
+   所以给一圈极淡的径向柔光把两者分开。
+   半径必须够大、并且从圆心就开始衰减：早先是「背景色实心 52% + 8px 内收」，
+   等于在深色主题里贴了一块纯黑圆盘，头像周围出现一圈看得见的黑边。
+   现在直径是头像的 2.7 倍，中心不再有实色平顶，边界看不出来。 */
+.chat-bot-float::before {
+  content: '';
+  position: absolute;
+  inset: calc(-24px * var(--av-scale, 1));
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--bg-primary) 0%, transparent 68%);
+  opacity: 0.72;
+  z-index: -1;
+  pointer-events: none;
+}
+/* 阴影贴着剪影走，不跟画布矩形走 —— 否则看着是个带阴影的小方块。
+   这里的值是「几乎看不见」的档位：它是常驻元素，投影一旦明显就变成一圈灰边
+   （深色下更糟，55% 的黑在暗背景上就是一道黑边，像没擦干净）。
+   只留一点「浮在内容之上」的暗示。 */
+/* 悬浮球额外补一层贴剪影的淡影，表示「浮在正文之上」。**三种材质是同一层影**：
+ * 换材质不该换模糊。毛绒降级时噪声滤镜要排在这条影前面 —— filter 列表里
+ * `none` 不能和函数并列（`filter: none drop-shadow(…)` 整条失效），所以不能靠
+ * 一条通用规则拼前缀。玻璃是原生材质，不再有自己的滤镜。 */
+.chat-bot-float .bot-avatar-host canvas {
+  filter: drop-shadow(0 1px 4px rgba(16, 24, 40, 0.12));
+}
+.dark .chat-bot-float .bot-avatar-host canvas {
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.26));
+}
+.chat-bot-float .bot-av-fuzz canvas {
+  filter: url(#bot-avatar-fuzz) drop-shadow(0 1px 4px rgba(16, 24, 40, 0.12));
+}
+.dark .chat-bot-float .bot-av-fuzz canvas {
+  filter: url(#bot-avatar-fuzz) drop-shadow(0 2px 6px rgba(0, 0, 0, 0.26));
+}
+
+/* ===== 形象面板 ===== */
+
+/* 尺寸统一走 .modal-content（960×760）。形状库 23 个 + 颜色块内容较高，
+   内容区照常滚动；颜色块紧跟展台的设计不变（见 MEMORY.md 外观铁律）。 */
+.av-modal .modal-body { padding: 0 24px 20px; }
+
+.av-stage {
+  display: flex;
+  gap: 22px;
+  align-items: center;
+  padding: 2px 0 8px;
+  border-bottom: 1px solid var(--line-soft);
+}
+/* 展台。尺寸给足：92px 时形状的绒毛边缘、眼睛都糊成一团，看不出改的是哪个形状。
+   底色用「中心亮 → 边缘暗」的极缓渐变做聚光，比一块平色砖头更像展台；
+   深色下换成一层极淡的白，否则白渐变会把深色面板刷亮。 */
+.av-stage-view {
+  /* 展台尺寸**固定**，不随倍率变。以前写成 max(216, 216×倍率)：倍率一拖，展台
+     长高、下面的颜色和形状整体往下跳；而且面板草稿的倍率只下发在 #av-preview 上，
+     这里读到的是 html 上的已保存值 —— 于是拖到 150% 时 300px 的形象塞在 216px
+     的展台里，被 overflow:hidden 削掉头和尾（实测）。 */
+  flex: 0 0 auto;
+  width: 216px;
+  height: 216px;
+  /* 预览画布恒按最大档出图（150% 时正好填满展台），再用 transform 缩到当前档位。
+     两个数只写在这里，面板「大小」滑块的两端（60% / 150%）与之对应：
+     140×150% = 210，140×60% = 84。 */
+  --av-preview-max: 210;
+  --av-preview-base: 140;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 20px;
+  background:
+    radial-gradient(120% 120% at 50% 22%, #ffffff 0%, rgba(255, 255, 255, 0) 64%),
+    var(--bg-secondary);
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+  overflow: hidden;
+}
+.dark .av-stage-view {
+  background:
+    radial-gradient(120% 120% at 50% 22%, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0) 66%),
+    var(--bg-secondary);
+}
+/* 「大小」= 对预览整体做缩放，画布本身不重建、不拉伸。
+ *   · 布局宽高恒为最大档 → 引擎按它建一次画布，拖动过程中不重画、不发虚
+ *     （以前拖动时是把旧画布用 CSS 拉伸到新尺寸，松手才重建，拖一路糊一路）；
+ *   · 只缩不放 → 任何档位都不超过画布原生分辨率；
+ *   · 引擎量鼠标用 getBoundingClientRect（含 transform），眼睛照样跟得准。 */
+.av-preview {
+  width: calc(var(--av-preview-max) * 1px);
+  height: calc(var(--av-preview-max) * 1px);
+  transform: scale(calc(var(--av-scale, 1) * var(--av-preview-base) / var(--av-preview-max)));
+}
+.av-preview .bot-avatar-host {
+  width: calc(var(--av-preview-max) * 1px);
+  height: calc(var(--av-preview-max) * 1px);
+  overflow: visible;
+}
+.av-stage-side { min-width: 0; flex: 1 1 auto; }
+.av-name {
+  font-size: var(--fs-xl);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+/* 姿态 / 表情各一行：左边一个小标签，右边胶囊。
+   两行都是「试一下看效果」，不是主操作，所以都走描边 + 无底色，选中才上强调色 */
+.av-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 10px;
+}
+.av-row-label {
+  flex: 0 0 auto;
+  font-size: var(--fs-sm);
+  line-height: 24px;
+  color: var(--text-muted);
+}
+.av-states {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.av-state {
+  padding: 5px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background var(--transition), color var(--transition), border-color var(--transition);
+}
+.av-state:hover { background: var(--bg-hover); }
+.av-state.active {
+  border-color: var(--accent);
+  background: rgba(59, 130, 246, 0.1);
+  color: var(--text-primary);
+}
+
+.av-block { padding: 13px 0 3px; }
+.av-block + .av-block { border-top: 1px solid var(--line-soft); }
+.av-block-head {
+  margin-bottom: 9px;
+  font-size: var(--fs-base);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+/* 形状库 23 个（引擎 7 + 官方画廊 16）。七列是宽度决定的：632 的内容宽除以 7
+   约 82，缩略图 52 还留得下名字。
+   高度必须限死：不限的话 4 行会把「描述生成」和「颜色」顶到弹窗外，用户要滚
+   半屏才能看到颜色。这里只露两行多，剩下的滚。 */
+.av-presets {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 8px;
+  max-height: 196px;
+  overflow-y: auto;
+  /* 滚动条贴着格子边缘太挤；负外边距让它占的是留白而不是内容宽 */
+  padding-right: 4px;
+  margin-right: -4px;
+  scrollbar-width: thin;
+}
+.av-presets::-webkit-scrollbar { width: 6px; }
+.av-presets::-webkit-scrollbar-thumb {
+  background: var(--line-soft);
+  border-radius: 999px;
+}
+.av-preset {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 2px 7px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--bg-secondary);
+  /* 深色下格子底色与弹窗底几乎同色，只靠选中边框区分会让其余六个「消失」。
+     加一条极淡内描边，两种主题下都有一圈轮廓，但不重。 */
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+  cursor: pointer;
+  transition: background var(--transition), border-color var(--transition);
+}
+.av-preset:hover { background: var(--bg-hover); }
+/* 选中态不能用 --bg-primary：浅色下变白（比灰底亮，对），深色下变 #111
+   （比未选中的 #1a1a1a 还暗，看着像凹进去）。改用一层极淡的强调色。 */
+.av-preset.active {
+  border-color: var(--accent);
+  background: rgba(59, 130, 246, 0.09);
+}
+/* 缩略图的宿主就是这个 span。必须显式给尺寸：它处在 align-items:center 的
+   纵向 flex 里，宽度会收缩成内容宽 —— 而内容（canvas）要按它的宽度来建，
+   于是量到 0、画出 0×0，格子里只剩一个标签。 */
+.av-preset-thumb {
+  display: block;
+  width: 52px;
+  height: 52px;
+  line-height: 0;
+}
+.av-preset-thumb canvas { display: block; width: 100%; height: 100%; }
+.av-preset .bot-avatar-host {
+  width: 52px;
+  height: 52px;
+  border-radius: 13px;
+  overflow: visible;
+}
+.av-preset-name {
+  max-width: 100%;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.av-preset.active .av-preset-name { color: var(--text-primary); }
+
+.av-generate {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+.av-generate textarea {
+  flex: 1 1 auto;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 9px 11px;
+  font-family: inherit;
+  font-size: var(--fs-base);
+  line-height: 1.6;
+  color: var(--text-primary);
+  background: var(--surface-dialog, var(--surface-sunken));
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  resize: none;
+  transition: border-color var(--transition), box-shadow var(--transition);
+}
+.av-generate textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.14);
+}
+.av-generate textarea::placeholder { color: var(--text-muted); }
+.av-generate .btn-sm { flex: 0 0 auto; align-self: flex-end; padding: 7px 14px; }
+.av-generate .btn-sm[disabled] { opacity: 0.6; cursor: default; }
+
+.av-gen-msg {
+  min-height: 18px;
+  margin-top: 6px;
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+.av-gen-msg.error { color: var(--danger); }
+
+/* 两行：身体、眼睛。行内是「小标签 + 一排圆点 + 自定义圆盘」 */
+.av-colors {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.av-color-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  align-items: center;
+}
+.av-color-row .av-row-label {
+  flex: 0 0 30px;
+  line-height: 1;
+}
+.av-color {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  cursor: pointer;
+  /* 浅色底与白球之间要有边界，否则最浅的那颗看不清是个圆 */
+  box-shadow: inset 0 0 0 1px rgba(16, 24, 40, 0.14);
+  transition: transform var(--transition), box-shadow var(--transition);
+}
+.av-color:hover { transform: scale(1.08); }
+.av-color.active {
+  border-color: var(--text-primary);
+  box-shadow: inset 0 0 0 1px rgba(16, 24, 40, 0.14), 0 0 0 2px var(--surface-dialog);
+}
+/* 「跟随主题」这颗：用半环表示它不是某个固定色 */
+.av-color.auto {
+  background: conic-gradient(var(--accent) 0 50%, var(--bg-tertiary) 50% 100%);
+}
+/* 自定义色：一圈彩虹表示「这里能取任意色」，里面盖一个透明的原生取色器。
+   用 label 包住 input —— 点 label 等于点 input，比 .click() 更稳（Safari 会拦）。 */
+.av-color-custom {
+  display: block;
+  position: relative;
+  overflow: hidden;
+  background: conic-gradient(#e4573d, #f2b544, #10b981, #1976d2, #8b5cf6, #e0489b, #e4573d);
+}
+.av-color-custom input[type="color"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.av-reset { margin-right: auto; }
+
+@media (max-width: 600px) {
+  /* 手机上整屏更窄，112 会顶到两边；72 仍能看出毛发与笑眼。
+     乘同一个倍率，别让窄屏把用户调的大小悄悄抹平。 */
+  .bot-avatar-host {
+    width: calc(72px * var(--av-scale, 1));
+    height: calc(72px * var(--av-scale, 1));
+  }
+  /* 手机上一行七格每个不到 40px，图会糊成一团，退回两行 */
+  .av-presets { grid-template-columns: repeat(4, 1fr); }
+  .av-preset { gap: 5px; padding: 8px 2px 6px; }
+  .av-preset-thumb { width: 44px; height: 44px; }
+  .av-preset .bot-avatar-host { width: 44px; height: 44px; }
+  /* 窄屏改上下堆叠：左右并排时右栏不到 200px，每一行都要折成两三行 */
+  .av-stage { gap: 16px; flex-direction: column; }
+  /* 展台同样固定（见上面的 .av-stage-view）：150 是 100×150%，100 是基准档 */
+  .av-stage-view {
+    width: 156px;
+    height: 156px;
+    --av-preview-max: 150;
+    --av-preview-base: 100;
+  }
+  .av-color { width: 28px; height: 28px; }
+}
+
+@media (max-height: 560px) {
+  /* 矮窗口：112 的欢迎页头像 + 标题 + 输入卡在 400 高的视口里放不下，
+     消息区被压到几十像素、头像只剩上半身。缩到 64 换取"三样都完整"，
+     与 04-chat-area.css 末尾那段是同一件事，改一处要一起看。 */
+  .bot-avatar-host {
+    width: calc(64px * var(--av-scale, 1));
+    height: calc(64px * var(--av-scale, 1));
+  }
+}
+
+/* ===== 外观：材质 / 大小 / 背景 =====
+ * 三行（选了背景后加一行底色）住在展台右侧、表情行下面 —— 改的就是左边那颗，
+ * 控件挨着它才顺手。以前它是预览下面的一整块：右侧空着一大片，形状库却被它
+ * 顶到弹窗折叠线以下（717 高的视口里 23 个形状一个都看不见）。
+ * 行排版与姿态 / 表情一致：小标签 + 控件。底色行在「无背景」时整行收起 ——
+ * 留着一排点不了的色块只会让人以为坏了。
+ */
+.av-look {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+.av-look-head {
+  font-size: var(--fs-sm);
+  line-height: 1;
+  color: var(--text-muted);
+}
+.av-look-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  margin-top: 8px;
+}
+.av-look-row .av-row-label { flex: 0 0 30px; line-height: 1; }
+#av-bg-color-row.off { display: none; }
+
+.av-scale {
+  flex: 1 1 auto;
+  min-width: 0;
+  /* 不占满整行：占满时百分比被甩到最右边，与上面的胶囊对不齐 */
+  max-width: 220px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+/* 百分比用等宽数字拖，不然 95%→100% 会让整行左右跳一下 */
+.av-scale-value {
+  flex: 0 0 44px;
+  font-size: var(--fs-sm);
+  text-align: right;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.av-colors-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+/* 底色比身体色次要，圆点小一档，别抢掉上面那排的视觉重量 */
+.av-colors-inline .av-color { width: 24px; height: 24px; }

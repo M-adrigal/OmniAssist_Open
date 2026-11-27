@@ -102,6 +102,10 @@ MODEL_CAPABILITIES = {
         "supports_temperature": True,
         "temperature_unsupported_when_thinking": True,
         "supports_reasoning_effort": True,
+        # DeepSeek 官方 reasoning_effort 支持 low/high/max，max 是真实存在的档位
+        # （effort=max 时默认 max_tokens 放宽到 128K）。其它厂商只到 high，
+        # 由 build_params 按 max_effort 落回自己的上限，不透传会 400 的值。
+        "max_effort": "max",
     },
     "deepseek-v4-flash*": {
         "provider": "deepseek",
@@ -118,6 +122,10 @@ MODEL_CAPABILITIES = {
         "supports_temperature": True,
         "temperature_unsupported_when_thinking": True,
         "supports_reasoning_effort": True,
+        # DeepSeek 官方 reasoning_effort 支持 low/high/max，max 是真实存在的档位
+        # （effort=max 时默认 max_tokens 放宽到 128K）。其它厂商只到 high，
+        # 由 build_params 按 max_effort 落回自己的上限，不透传会 400 的值。
+        "max_effort": "max",
     },
     "deepseek*": {
         "provider": "deepseek",
@@ -134,6 +142,10 @@ MODEL_CAPABILITIES = {
         "supports_temperature": True,
         "temperature_unsupported_when_thinking": True,
         "supports_reasoning_effort": True,
+        # DeepSeek 官方 reasoning_effort 支持 low/high/max，max 是真实存在的档位
+        # （effort=max 时默认 max_tokens 放宽到 128K）。其它厂商只到 high，
+        # 由 build_params 按 max_effort 落回自己的上限，不透传会 400 的值。
+        "max_effort": "max",
     },
     "qwq*": {
         "provider": "qwen",
@@ -232,24 +244,28 @@ def supports_vision(model_name: str) -> bool:
             return True
     return False
 
-# 思考模式三态：关（不思考）/ 低（轻思考、不展示）/ 高（强思考、展示）
-THINKING_MODES = ("off", "low", "high")
+# 思考模式四档：关（不思考）/ 低（轻思考、不展示）/ 高（强思考、展示）/ 最高（顶格）
+# off/low/high 是各家通用的；max 只有部分模型有（DeepSeek 明确支持 low/high/max），
+# 其余模型由 cap.max_effort 落回自己的上限 —— 宁可实际等同 high，也不透传一个会 400 的值。
+THINKING_MODES = ("off", "low", "high", "max")
 
 
 def thinking_mode_to_flags(mode: str):
     """将 thinking_mode 翻译为底层参数标记。
 
     Args:
-        mode: "off" / "low" / "high"（其它值按 "low" 处理）
+        mode: "off" / "low" / "high" / "max"（其它值按 "low" 处理）
 
     Returns:
         tuple: (thinking_enabled, reasoning_effort)
             thinking_enabled: 是否开启思考（决定 build_params 选 thinking_on/off）
-            reasoning_effort: 推理强度覆盖（"low"/"high"/None），仅 supported 模型生效
+            reasoning_effort: 推理强度覆盖（"low"/"high"/"max"/None），仅 supported 模型生效
     """
     m = (mode or "low").strip().lower()
     if m == "off":
         return (False, None)
+    if m == "max":
+        return (True, "max")
     if m == "high":
         return (True, "high")
     # low（默认）
@@ -326,6 +342,10 @@ class ModelGateway:
             and thinking_enabled
             and self.cap.get("supports_reasoning_effort", False)
         ):
+            # max 不是所有厂商都认（OpenAI Chat Completions 只到 high），
+            # 落回该模型自己的上限，而不是把一个非法值发出去换 400
+            if reasoning_effort == "max":
+                reasoning_effort = self.cap.get("max_effort", "high")
             params["reasoning_effort"] = reasoning_effort
 
         result["api_params"] = params

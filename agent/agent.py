@@ -8,6 +8,13 @@ from agent.temperature import (
 )
 
 
+_TOOL_BATCH_RULE = """
+关于工具调用：几件事互不依赖时（谁也不需要谁的返回结果），放在同一次回复里一起发起，
+不要一个一个来。有依赖的必须分开：某一步的参数要拿前一步的结果来填时，先调前一个，
+拿到结果再调下一个。判断标准只有一条 —— 后一个的入参是否需要前一个的返回值。
+"""
+
+
 _DELIVERABLE_RULE = """
 关于产出文件：只在用户明确要一份文件时才调用文档生成工具（如"给我做个 Word/Excel/PPT"、
 "导出成 PDF"、"生成一份报告"）。以下情况一律不落盘，只做回答：
@@ -20,7 +27,7 @@ _DELIVERABLE_RULE = """
 SYSTEM_PROMPT = """你是一个能使用工具的助手，可以根据情况调用工具，获得足够信息后直接给出答案。
 
 重要：请直接给出最终回答，不要输出思考过程、分析过程或任何前置说明。
-""" + _DELIVERABLE_RULE
+""" + _TOOL_BATCH_RULE + _DELIVERABLE_RULE
 
 SYSTEM_PROMPT_WITH_THOUGHT = """你是一个能使用工具的助手，可以根据情况调用工具，获得足够信息后直接给出答案。
 
@@ -36,7 +43,7 @@ SYSTEM_PROMPT_WITH_THOUGHT = """你是一个能使用工具的助手，可以根
 
 然后给出你的正式回答。
 注意：<thinking> 标签内的内容是你的内部思考，标签外的内容才是给用户的正式回答。
-每次回复中只能使用一次 <thinking> 标签，放在正式回答之前。""" + _DELIVERABLE_RULE
+每次回复中只能使用一次 <thinking> 标签，放在正式回答之前。""" + _TOOL_BATCH_RULE + _DELIVERABLE_RULE
 
 
 class SimpleAgent:
@@ -164,13 +171,14 @@ class SimpleAgent:
         """统一设置思考模式，并同步派生状态（思考开关、推理强度、展示开关）"""
         from agent.model_gateway import thinking_mode_to_flags
         self.thinking_mode = (mode or "low").strip().lower()
-        if self.thinking_mode not in ("off", "low", "high"):
+        if self.thinking_mode not in ("off", "low", "high", "max"):
             self.thinking_mode = "low"
         self.thinking_enabled, self.reasoning_effort = thinking_mode_to_flags(self.thinking_mode)
-        self.show_thought = (self.thinking_mode == "high")
+        # 展示条件：高的两档（high / max）都展示，低档省 token 不展示
+        self.show_thought = self.thinking_mode in ("high", "max")
 
     def set_thinking_mode(self, mode: str):
-        """设置思考模式（off/low/high），并重建系统消息"""
+        """设置思考模式（off/low/high/max），并重建系统消息"""
         self._apply_thinking_mode(mode)
         self._rebuild_system_message()
 
@@ -264,7 +272,7 @@ class SimpleAgent:
 
         self.messages = [system_msg] + history_msgs
 
-    def _select_tools(self, user_input: str) -> list:
+    def _select_tools(self, user_input: str, registry=None) -> list:
         """根据用户意图动态选择相关工具，减少 token 开销
 
         委托给 intent_keywords.select_tools_by_intent()，
@@ -272,13 +280,17 @@ class SimpleAgent:
 
         Args:
             user_input: 用户输入文本
+            registry: 本次请求专用的工具注册表。子 Agent 的 Agent 实例按名字
+                全局复用，但技能集是每用户不同的，所以用传入的注册表而不是
+                self.tool_registry，避免跨用户串技能。
 
         Returns:
             list: 选中的工具 OpenAI spec 列表
         """
+        reg = registry or self.tool_registry
         return select_tools_by_intent(
             user_input,
-            self.tool_registry.get_all_openai_specs(),
+            reg.get_all_openai_specs(),
             self.user_id
         )
 
@@ -328,22 +340,41 @@ class SimpleAgent:
 
         return recent_messages
 
-    def run(self, user_input: str, max_iterations=10) -> str:
+    def run(self, user_input: str, max_iterations=10, user_id: int = None,
+            public_id: str = None, blocked_tools: set = None,
+            registry=None, skill_context: str = None) -> str:
         """运行 Agent 主循环（单轮任务）
 
         Args:
             user_input (str): 用户输入
             max_iterations (int, optional): 最大迭代次数，默认为 10
+            user_id (int): 内部整数 ID。子 Agent 的沙箱/DB 归属必须用调用方传入的，
+                不能用实例缓存的——实例按 Agent 名全局复用，跨用户串号。
+            public_id (str): 对外 ID，文件输出目录隔离用。
+            blocked_tools (set): 当前用户已禁用技能的脚本名。既从下发清单里拿掉，
+                也在执行前硬拦一次（模型可能照着记忆里的名字硬调）。
+            registry: 本次请求专用的工具注册表。放开系统/用户技能后，工具集是
+                按用户现算的，不能挂在全局复用的 Agent 实例上。
+            skill_context: 本次请求专用技能说明（含用户技能）。同上，不能挂在实例上。
 
         Returns:
             str: 最终回复
         """
+        reg = registry or self.tool_registry
+        system_prompt = self._system_prompt
+        if skill_context:
+            system_prompt = system_prompt + "\n" + skill_context
         messages = [
-            {"role": "system", "content": self._system_prompt},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_input}
         ]
 
-        tool_specs = self._select_tools(user_input)
+        tool_specs = self._select_tools(user_input, reg)
+        if blocked_tools:
+            tool_specs = [
+                s for s in tool_specs
+                if s.get("function", {}).get("name") not in blocked_tools
+            ]
         task_type = classify_task_type(user_input, self._tool_names_from_specs(tool_specs))
 
         for iteration in range(max_iterations):
@@ -387,7 +418,27 @@ class SimpleAgent:
                 if not self.silent:
                     print(f"[调用工具] {tool_name} 参数: {tool_arguments}")
 
-                tool_result = self.tool_registry.execute(tool_name, tool_arguments)
+                # 两道红线（2026-11-27 按产品决定收紧到只剩这两条）：
+                #   1. 用户禁用技能 —— 关掉的就是关掉了，委派不能绕过去；
+                #   2. 会终止服务进程的自伤型工具 —— 子任务在流中静默跑，
+                #      中途重启服务会毁掉正在生成的响应（2026-10-23 事故）。
+                # 除此之外权限放开：系统技能、用户技能都能在子 Agent 里直接跑，
+                # 不再因为「需审批」拒绝 —— 审批门在主对话里仍然照常工作，
+                # 子 Agent 是用户主动委派的重活执行者，不重复弹确认框。
+                if blocked_tools and tool_name in blocked_tools:
+                    tool_result = (
+                        f"工具 {tool_name} 所属技能已被当前用户禁用，子任务未执行。"
+                        "如确实需要，请在主对话中先启用该技能。"
+                    )
+                elif reg.blocks_during_stream(tool_name):
+                    tool_result = (
+                        f"工具 {tool_name} 会终止服务进程，子任务内不允许执行，已拦下。"
+                    )
+                else:
+                    tool_result = reg.execute(
+                        tool_name, tool_arguments,
+                        user_id=user_id, public_id=public_id,
+                    )
 
                 if not self.silent:
                     print(f"[工具结果] {tool_result}")

@@ -63,6 +63,78 @@ def create_session(body: SessionCreate = None, request: Request = None):
     return {"id": s["id"], "title": s["title"], "created_at": s["created_at"]}
 
 
+@router.get("/{session_id}/context-usage", response_model=dict)
+def get_context_usage(session_id: str, request: Request):
+    """会话上下文用量（底部状态栏数据源）。
+
+    优先返回最近一次真实请求的构成快照；服务刚重启或会话还没发过消息时，
+    用库里原文估算并标 real=false，界面据此显示「估算」而不是冒充精确值。
+    """
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="未登录")
+    s = _load_owned_session(session_id, user)
+
+    from server.context_usage import get_context_usage as _get
+    from server.database import resolve_model_config
+    from agent.agent import SimpleAgent
+
+    cfg = resolve_model_config(user["db_id"], session_id=session_id)
+    limit = SimpleAgent._parse_context_limit(cfg.get("context_limit", ""))
+    data = _get(session_id, s.get("messages", []), limit, cfg.get("model_name", ""))
+
+    used = data["system_tokens"] + data["tools_tokens"] + data["messages_tokens"]
+    # 没有上下文上限时不编造百分比；前端显示「未设置上下文上限」
+    percent = round(used / limit * 100, 1) if limit > 0 else None
+    threshold = int(limit * 0.7) if limit else 0
+    return {
+        "session_id": session_id,
+        "model": data.get("model", ""),
+        "display_name": cfg.get("display_name", ""),
+        "context_limit": limit,
+        "system_tokens": data["system_tokens"],
+        "tools_tokens": data["tools_tokens"],
+        "messages_tokens": data["messages_tokens"],
+        "used_tokens": used,
+        "percent": percent,
+        "compress_threshold": threshold,
+        "near_limit": bool(limit and used >= threshold),
+        "real": bool(data.get("real")),
+        "archived_count": len(s.get("archived_messages") or []) // 2,
+    }
+
+
+@router.get("/{session_id}/archived", response_model=dict)
+def get_archived_messages(session_id: str, request: Request):
+    """读取压缩前的完整原文（只读，不会改变当前会话）。"""
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="未登录")
+    s = _load_owned_session(session_id, user)
+    archived = s.get("archived_messages") or []
+    return {
+        "session_id": session_id,
+        "has_archived": bool(archived),
+        "message_count": len(archived) // 2,
+        "messages": archived,
+    }
+
+
+@router.post("/{session_id}/restore", response_model=dict)
+def restore_archived_messages(session_id: str, request: Request):
+    """把归档原文恢复成当前会话消息。归档列保留，可反复恢复。"""
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="未登录")
+    _load_owned_session(session_id, user)
+    from server.database import restore_session_messages
+    from server.context_usage import clear_context_usage
+    if not restore_session_messages(session_id, user["db_id"]):
+        raise HTTPException(status_code=404, detail="该会话没有归档原文")
+    clear_context_usage(session_id)
+    return {"ok": True, "session_id": session_id}
+
+
 @router.get("/{session_id}", response_model=dict)
 def get_session(session_id: str, response: Response, request: Request = None):
     user = get_current_user(request) if request else None

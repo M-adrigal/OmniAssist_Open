@@ -1,12 +1,124 @@
 import contextlib
+import ipaddress
 import json
 import threading
 import time
+from urllib.parse import urlparse
 
 from openai import OpenAI
 from agent.logger import get_logger
 
 logger = get_logger("llm")
+
+
+# ==================== 出网策略：国内厂商与内网端点直连 ====================
+# 本机代理（Clash 之类）是给 GitHub 用的，端口随会话变，进程活过代理生命周期后
+# 它会变成一个「连得上但啥也不通」或「直接拒绝连接」的死端口。服务一旦继承了那个
+# 环境变量，所有模型请求都会立刻 Connection error —— 症状是「模型调用异常，正在
+# 重试」，与密钥、模型名、额度全都无关，而且手动 curl 又是通的（curl 读的是当次
+# 的代理端口），极难自查。
+#
+# 国内厂商本来就在墙内，走代理没有任何收益，所以按域名判定直连；自建的 Ollama /
+# vLLM 在私有网段，同样直连。只有 OpenAI / Gemini 这类真需要代理的端点才沿用环境变量。
+_DIRECT_HOST_SUFFIXES = (
+    "volces.com",           # 火山方舟
+    "volcengineapi.com",
+    "deepseek.com",
+    "aliyuncs.com",         # 通义千问 / DashScope
+    "moonshot.cn",          # Kimi
+    "bigmodel.cn",          # 智谱 GLM
+    "hunyuan.cloud.tencent.com",
+    "baidubce.com",         # 文心
+    "minimaxi.com",
+    "siliconflow.cn",
+    "modelscope.cn",
+)
+
+
+def _host_of(base_url: str) -> str:
+    try:
+        return (urlparse(base_url or "").hostname or "").lower()
+    except Exception:
+        return ""
+
+
+def is_direct_endpoint(base_url: str) -> bool:
+    """这个 base_url 是否应当绕过环境代理直连。空 base_url（走 OpenAI 官方）返回 False。"""
+    host = _host_of(base_url)
+    if not host:
+        return False
+    if host in ("localhost", "127.0.0.1", "::1", "host.docker.internal"):
+        return True
+    if host == "local" or host.endswith(".local"):
+        return True
+    try:
+        if ipaddress.ip_address(host).is_private:
+            return True
+    except ValueError:
+        pass
+    return any(host == s or host.endswith("." + s) for s in _DIRECT_HOST_SUFFIXES)
+
+
+_netlogged: set = set()
+
+
+def make_openai_client(api_key: str, base_url: str, **kwargs) -> OpenAI:
+    """构造 OpenAI 客户端；国内与内网端点强制直连，其余沿用环境代理。
+
+    kwargs 原样透传（timeout / max_retries 等），不影响出网策略判定。
+    """
+    target = base_url or None      # 空串交给 SDK 用默认地址，别传空字符串
+    direct = is_direct_endpoint(base_url or "")
+    # 每个(端点, 方式)只记一次：出网方式是最容易被环境变量悄悄改掉的东西，
+    # 出问题时第一个该看的就是这一行。
+    _key = (_host_of(base_url or ""), direct)
+    if _key not in _netlogged:
+        _netlogged.add(_key)
+        logger.info(f"模型出网: {_host_of(base_url or '') or 'OpenAI 官方'} → {'直连' if direct else '经环境代理'}")
+    if not direct:
+        return OpenAI(api_key=api_key, base_url=target, **kwargs)
+    import httpx
+    kwargs.setdefault("timeout", 180.0)
+    return OpenAI(
+        api_key=api_key,
+        base_url=target,
+        http_client=httpx.Client(trust_env=False, timeout=kwargs.pop("timeout")),
+        **kwargs,
+    )
+
+
+def _rejects_stream_options(exc: Exception) -> bool:
+    """上游是否「明确不接受」stream_options 这个字段。
+
+    只有 400/422，或报文里点名了该字段，才值得摘掉它重发一次。网络层错误
+    （Connection error / 超时）摘掉字段重发只是把同一个故障做两遍，而且
+    warning 会把排查引向「参数不被支持」—— 实测踩过，多花了一小时。
+    """
+    if getattr(exc, "status_code", None) in (400, 422):
+        return True
+    return "stream_options" in str(exc).lower()
+
+
+def describe_llm_error(exc: Exception, base_url: str = "") -> str:
+    """把模型调用的异常翻成一句能指路的话（原样保留上游报文，只补一句判断）。
+
+    只写「Connection error.」的话，用户无法区分「密钥错」「模型 ID 错」「网络不通」，
+    而这三种的处理动作完全不同；补上端点和出网方式，至少能自己排除一半。
+    """
+    text = str(exc) or type(exc).__name__
+    name = type(exc).__name__
+    host = _host_of(base_url) or "模型服务"
+    lowered = text.lower()
+
+    if name in ("APIConnectionError", "APITimeoutError", "ConnectError", "ConnectTimeout") \
+            or "connection error" in lowered or "timed out" in lowered:
+        mode = "直连" if is_direct_endpoint(base_url or "") else "经环境代理"
+        return f"连不上 {host}（{mode}）—— 先确认网络可达；本机代理换过端口时也会这样。原始错误: {text[:160]}"
+    if getattr(exc, "status_code", None) == 401:
+        return f"{host} 拒绝了密钥（401）—— 检查该供应商的 API Key 是否有效。原始错误: {text[:160]}"
+    if getattr(exc, "status_code", None) == 404:
+        return f"{host} 找不到模型（404）—— 检查模型 ID 是否属于这个供应商。原始错误: {text[:160]}"
+    return text[:200]
 
 
 # 是否请求上游在流式响应中回传 usage（OpenAI 协议扩展参数）。
@@ -203,10 +315,7 @@ class LLMClient:
             model_name = model
 
         if _api_key:
-            self.client = OpenAI(
-                api_key=_api_key,
-                base_url=_base_url
-            )
+            self.client = make_openai_client(_api_key, _base_url)
         else:
             self.client = None
         self.model = model_name
@@ -229,10 +338,7 @@ class LLMClient:
                 model_name = cfg_model
 
         if _api_key:
-            self.client = OpenAI(
-                api_key=_api_key,
-                base_url=_base_url
-            )
+            self.client = make_openai_client(_api_key, _base_url)
         else:
             self.client = None
         self.model = model_name
@@ -310,6 +416,11 @@ class LLMClient:
             "tool_choice": tool_choice,
             "temperature": temperature,
         }
+        # 零工具 Agent（纯推理子任务）传空数组时，部分国内网关会回 400
+        # 「tool_choice auto requires tools」。没工具就整段不传，退化为纯文本请求。
+        if not tools:
+            create_kwargs.pop("tools", None)
+            create_kwargs.pop("tool_choice", None)
         if reasoning_effort is not None:
             create_kwargs["reasoning_effort"] = reasoning_effort
         if extra_body is not None:
@@ -383,6 +494,10 @@ class LLMClient:
             "stream": True,
             "timeout": 180,  # 防止上游无响应时无限挂起；超时将由调用方重试/降级处理
         }
+        # 零工具 Agent 传空数组会让部分国内网关回 400；没工具就整段不传。
+        if not tools:
+            create_kwargs.pop("tools", None)
+            create_kwargs.pop("tool_choice", None)
         if reasoning_effort is not None:
             create_kwargs["reasoning_effort"] = reasoning_effort
         if extra_body is not None:
@@ -398,7 +513,9 @@ class LLMClient:
         except Exception as e:
             # 个别网关不认识 stream_options（OpenAI 扩展参数）会直接 400。
             # 这种情况降级为不取 usage 的请求，保证对话本身不受影响（用量走估算兜底）。
-            if _STREAM_INCLUDE_USAGE and "stream_options" in create_kwargs:
+            # 判据必须限定在「上游明确拒绝该字段」：网络层错误也走这条路的话，
+            # 日志会写成「上游拒绝 stream_options」把人引向参数问题（实测踩过）。
+            if _STREAM_INCLUDE_USAGE and "stream_options" in create_kwargs and _rejects_stream_options(e):
                 logger.warning(f"上游拒绝 stream_options，降级为不含 usage 的流式请求: {e}")
                 create_kwargs.pop("stream_options", None)
                 stream = self.client.chat.completions.create(**create_kwargs)

@@ -5,8 +5,9 @@
  *
  * ⚠️ 与其它 js/ 文件共享全局作用域；$ / $$ 是 01-core.js 的全局助手。
  */
-let _skillPanelData = { system: [], user: [] };
+let _skillPanelData = { system: [], user: [], agent: [] };
 let _skillPanelOpen = false;
+let _skillPanelTab = 'skill';   // skill | agent，面板内两个 tab 共用搜索与列表容器
 
 // ===== 面板开合（二级形态：贴一级菜单右缘，菜单保持展开）=====
 function openSkillPanel() {
@@ -50,12 +51,14 @@ async function loadSkillPanel() {
   if (!box) return;
   box.innerHTML = '<p class="loading-text">加载中...</p>';
   try {
-    const [all, userOnly] = await Promise.all([
+    const [all, userOnly, agents] = await Promise.all([
       API.get('/api/skills'),
       API.get('/api/skills?user_only=1'),
+      API.get('/api/agents').catch(() => ({ agents: [] })),
     ]);
     _skillPanelData.system = all.system_skills || [];
     _skillPanelData.user = userOnly.user_skills || [];
+    _skillPanelData.agent = agents.agents || [];
     renderSkillPanelList();
   } catch (e) {
     box.innerHTML = `<p class="loading-text" style="color:var(--danger);">加载失败: ${escapeHtml(e.message)}</p>`;
@@ -66,49 +69,65 @@ function renderSkillPanelList() {
   const box = $('#skill-panel-list');
   if (!box) return;
   const q = ($('#skill-panel-q').value || '').trim().toLowerCase();
+  const isAgent = _skillPanelTab === 'agent';
+
+  $$('#skill-panel-tabs .skill-panel-tab').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.tab === _skillPanelTab);
+  });
 
   const rows = [];
-  const push = (list, kind) => {
+  const push = (list, kind, key) => {
     list.forEach(s => {
       const name = s.name || s.skill_name || '';
       if (!name) return;
       const desc = s.description || '';
       if (q && !name.toLowerCase().includes(q) && !desc.toLowerCase().includes(q)) return;
-      rows.push({ name, desc, enabled: s.enabled !== false, kind, source: s.source });
+      rows.push({ name, desc, enabled: s.enabled !== false, kind, key });
     });
   };
-  push(_skillPanelData.system, '系统');
-  push(_skillPanelData.user, '我的');
+  if (isAgent) {
+    push(_skillPanelData.agent, '智能体', 'agent');
+  } else {
+    push(_skillPanelData.system, '系统', 'skill');
+    push(_skillPanelData.user, '我的', 'skill');
+  }
 
   if (rows.length === 0) {
-    box.innerHTML = '<p class="loading-text" style="padding:20px;">暂无技能</p>';
+    box.innerHTML = `<p class="loading-text" style="padding:20px;">暂无${isAgent ? '智能体' : '技能'}</p>`;
     return;
   }
 
   box.innerHTML = rows.map(r => {
-    const checked = state.selectedSkills.includes(r.name);
-    const initial = badgeInitial(r.name);
+    const selected = isAgent
+      ? state.selectedAgents.includes(r.name)
+      : state.selectedSkills.includes(r.name);
     return `
-      <div class="skill-row${checked ? ' selected' : ''}${r.enabled ? '' : ' disabled'}" data-name="${escapeHtml(r.name)}" role="button" tabindex="0">
-        <span class="skill-badge ${badgeColor(r.name)}">${escapeHtml(initial)}</span>
+      <div class="skill-row${selected ? ' selected' : ''}${r.enabled ? '' : ' disabled'}"
+           data-name="${escapeAttr(r.name)}" data-kind="${r.key}" role="button" tabindex="0">
+        <span class="skill-badge ${badgeColor(r.name)}">${escapeHtml(badgeInitial(r.name))}</span>
         <span class="skill-row-name">${escapeHtml(r.name)}<span class="skill-row-tag">${r.kind}</span></span>
         <span class="skill-row-desc">${escapeHtml(r.desc)}</span>
         <svg class="skill-row-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
       </div>`;
   }).join('');
 
-  // 点行 = 选用/取消（禁用技能不可选）；state.selectedSkills 只存内存，刷新即清
+  // 点行 = 选用/取消（禁用技能不可选）。选中态同步到 #file-chips 的 chip 行，
+  // 用户在输入框上方点 × 也能反向取消这里的勾选。
   box.querySelectorAll('.skill-row').forEach(row => {
     const toggle = () => {
       if (row.classList.contains('disabled')) return;
       const name = row.dataset.name;
-      if (state.selectedSkills.includes(name)) {
-        state.selectedSkills = state.selectedSkills.filter(n => n !== name);
+      const isAgentRow = row.dataset.kind === 'agent';
+      const picked = isAgentRow ? state.selectedAgents : state.selectedSkills;
+      const idx = picked.indexOf(name);
+      if (idx >= 0) {
+        picked.splice(idx, 1);
         row.classList.remove('selected');
       } else {
-        state.selectedSkills.push(name);
+        picked.push(name);
         row.classList.add('selected');
       }
+      renderFileChips();
     };
     row.addEventListener('click', toggle);
     row.addEventListener('keydown', (/** @type {KeyboardEvent} */ e) => {
@@ -235,12 +254,12 @@ function resetSkillUploadModal() {
   const title = $('#skill-upload-title');
   title.textContent = '上传本地技能';
   body.innerHTML = `
-    <p style="color:var(--text-muted);font-size:13px;margin:0 0 12px;">
+    <p style="color:var(--text-muted);font-size: var(--fs-base);margin:0 0 12px;">
       支持 zip 压缩包（Anthropic 技能规范：内含 SKILL.md 的文件夹）或单个 SKILL.md 文件。
       安装前会自动扫描风险：涉及敏感操作需确认，高风险直接拦截。
     </p>
     <button class="btn-sm btn-accent" id="btn-skill-pick-file">选择文件</button>
-    <span id="skill-upload-file" style="margin-left:8px;font-size:12px;color:var(--text-muted);"></span>`;
+    <span id="skill-upload-file" style="margin-left:8px;font-size: var(--fs-sm);color:var(--text-muted);"></span>`;
   $('#btn-skill-pick-file').addEventListener('click', pickSkillFile);
 }
 
@@ -250,6 +269,13 @@ document.addEventListener('DOMContentLoaded', () => {
   if (mask) mask.addEventListener('click', closeSkillPanel);
   const search = $('#skill-panel-q');
   if (search) search.addEventListener('input', renderSkillPanelList);
+  $$('#skill-panel-tabs .skill-panel-tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      _skillPanelTab = btn.dataset.tab;
+      if (search) search.value = '';
+      renderSkillPanelList();
+    });
+  });
   const upBtn = $('#btn-skill-upload');
   // 弹窗 z-index 低于二级面板，先收面板再开弹窗，否则弹窗被盖住
   if (upBtn) upBtn.addEventListener('click', () => { closeSkillPanel(); resetSkillUploadModal(); openModal('modal-skill-upload'); });

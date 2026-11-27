@@ -180,11 +180,19 @@ def init_db() -> str:
             user_id INTEGER NOT NULL,
             title TEXT DEFAULT '新对话',
             messages TEXT DEFAULT '[]',
+            archived_messages TEXT DEFAULT '',
             created_at TIMESTAMP DEFAULT (datetime('now','localtime')),
             updated_at TIMESTAMP DEFAULT (datetime('now','localtime')),
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         )
     """)
+
+    # 存量库补列：CREATE TABLE IF NOT EXISTS 对已存在的表什么都不做，只改 DDL 不会多列。
+    # archived_messages 存压缩前的完整原文 JSON，压缩时只替换 messages、原文搬到这里。
+    try:
+        conn.execute("ALTER TABLE sessions ADD COLUMN archived_messages TEXT DEFAULT ''")
+    except sqlite3.OperationalError:
+        pass
 
     conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON sessions(updated_at)")
@@ -377,6 +385,23 @@ def init_db() -> str:
         memory_store.ensure_table(conn)
     except Exception as e:
         logger.error(f"记忆表初始化失败（不影响启动，但记忆功能不可用）: {e}")
+
+    # 用户形象（头像形状 + 颜色）。同样在这里建：晚建一次，用户第一次打开
+    # 形象面板就会拿到「表不存在」，界面上只显示成一句加载失败。
+    try:
+        from server import avatar_store
+        avatar_store.ensure_table(conn)
+    except Exception as e:
+        logger.error(f"形象表初始化失败（不影响启动，但形象功能不可用）: {e}")
+
+    # MCP 服务目录 + 用户实例（定义共享、开关与凭据按人）。
+    # 这里**不预置任何条目**：空列表就是空列表，要连哪个服务由用户自己加。
+    # （早期版本预置过一条本机验证服务，结果是删掉之后下次启动又回来。）
+    try:
+        from server import mcp_store
+        mcp_store.ensure_table(conn)
+    except Exception as e:
+        logger.error(f"MCP 表初始化失败（不影响启动，但 MCP 功能不可用）: {e}")
 
     conn.close()
 
@@ -697,11 +722,22 @@ def delete_user(user_id: int, keep_files: bool = False) -> bool:
     return cursor.rowcount > 0
 
 
+def _output_root() -> str:
+    """产出目录跟随数据库位置：生产库在 <项目>/data/users.db → <项目>/document_output；
+    测试把 DB_PATH 改到临时库时 → 临时库旁的 document_output。
+
+    否则每次测试造用户都会在项目里留下 6 个空目录，测完删库不删目录，
+    日积月累变成几千个假用户的空壳。
+    """
+    db_dir = os.path.dirname(os.path.abspath(DB_PATH))
+    if db_dir == os.path.abspath(DB_DIR):
+        return os.path.join(os.path.dirname(DB_DIR), "document_output")
+    return os.path.join(db_dir, "document_output")
+
+
 def _create_user_directories(public_id: str):
     """按对外不透明 id 创建用户产出目录（document_output/{public_id}/）。"""
-    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    output_root = os.path.join(project_root, "document_output")
-    user_dir = os.path.join(output_root, public_id)
+    user_dir = os.path.join(_output_root(), public_id)
     sub_dirs = ["word_output", "excel_output", "pdf_output", "ppt_output", "csv_output", "image_output"]
     for sub in sub_dirs:
         os.makedirs(os.path.join(user_dir, sub), exist_ok=True)
@@ -710,8 +746,7 @@ def _create_user_directories(public_id: str):
 def _delete_user_files(public_id: str):
     """按对外不透明 id 删除用户产出目录。"""
     import shutil
-    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    user_dir = os.path.join(project_root, "document_output", public_id)
+    user_dir = os.path.join(_output_root(), public_id)
     if os.path.isdir(user_dir):
         shutil.rmtree(user_dir)
 
@@ -755,8 +790,54 @@ def get_session(session_id: str) -> Optional[dict]:
         d = dict(row)
         import json
         d["messages"] = json.loads(d.get("messages", "[]"))
+        d["archived_messages"] = json.loads(d["archived_messages"]) if d.get("archived_messages") else []
         return d
     return None
+
+
+def archive_session_messages(session_id: str, full_messages: list,
+                             compressed_messages: list, title: str = None) -> bool:
+    """压缩前把完整原文搬到 archived_messages，同时更新 messages 为压缩版。
+
+    一次事务写完两列：只写归档、不换 messages 会出现「归档有了但界面还显示原文」，
+    只换 messages、不写归档就是现在丢原文的 bug。两者必须原子发生。
+    full_messages 为压缩前的完整列表（含 system 与否按调用方给的来）。
+    """
+    import json
+    conn = _get_connection()
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    archive_json = json.dumps(full_messages, ensure_ascii=False)
+    compressed_json = json.dumps(compressed_messages, ensure_ascii=False)
+    if title:
+        cur = conn.execute(
+            "UPDATE sessions SET archived_messages = ?, messages = ?, title = ?, updated_at = ? WHERE id = ?",
+            (archive_json, compressed_json, title, now, session_id),
+        )
+    else:
+        cur = conn.execute(
+            "UPDATE sessions SET archived_messages = ?, messages = ?, updated_at = ? WHERE id = ?",
+            (archive_json, compressed_json, now, session_id),
+        )
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def restore_session_messages(session_id: str, user_id: int) -> bool:
+    """把归档原文恢复回 messages（用户点「查看原文/恢复」时用）。归档列保留不删。"""
+    conn = _get_connection()
+    row = conn.execute(
+        "SELECT archived_messages FROM sessions WHERE id = ? AND user_id = ?",
+        (session_id, user_id),
+    ).fetchone()
+    if not row or not row["archived_messages"]:
+        return False
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn.execute(
+        "UPDATE sessions SET messages = archived_messages, updated_at = ? WHERE id = ?",
+        (now, session_id),
+    )
+    conn.commit()
+    return True
 
 
 def list_sessions(user_id: int) -> list[dict]:
@@ -1026,7 +1107,7 @@ def resolve_model_config(user_id: int, entry_id: int = None, session_id: str = N
         merged["display_name"] = merged.get("model_name", "")
         merged["resolved_from"] = "legacy"
 
-    if merged.get("thinking_mode") not in ("off", "low", "high"):
+    if merged.get("thinking_mode") not in ("off", "low", "high", "max"):
         merged["thinking_mode"] = "low"
     if merged.get("temperature_mode") not in ("static", "auto"):
         merged["temperature_mode"] = "auto"
@@ -1056,8 +1137,8 @@ def save_model_config(user_id: int = None, clear_api_key: bool = False, **kwargs
         updates["context_limit"] = kwargs["context_limit"] or ""
     if "thinking_mode" in kwargs:
         val = (kwargs["thinking_mode"] or "low").strip().lower()
-        if val not in ("off", "low", "high"):
-            raise ValueError("思考模式必须是 off/low/high 之一")
+        if val not in ("off", "low", "high", "max"):
+            raise ValueError("思考模式必须是 off/low/high/max 之一")
         updates["thinking_mode"] = val
     if "max_iterations" in kwargs:
         try:

@@ -6,67 +6,119 @@
  * 注意：各文件之间靠 <link> 的先后顺序决定层叠，插入新文件时请一并确认顺序。
  */
 
-/* ===== 搜索结果参考来源（紧凑 pill） ===== */
+/* ===== 搜索结果参考来源（默认折叠为一行，展开是竖排列表） ===== */
+/* 折叠的理由：来源多时平铺 pill 会把回答尾部铺成一大片彩色小块，
+   正文其实已经结束了，视线却被拽走。折成一行「来源 · N」后需要溯源时再点开。 */
 .ref-sources {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
   margin-top: 10px;
   padding-top: 8px;
   border-top: 1px dashed var(--border);
 }
-.ref-tag {
-  flex: 0 0 auto;
-  font-size: 11px;
-  color: var(--text-muted);
-  background: var(--bg-tertiary);
-  border-radius: 4px;
-  padding: 1px 6px;
-  margin-right: 2px;
-}
-.ref-pill {
+.ref-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  max-width: 220px;
-  height: 26px;
-  padding: 0 8px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--bg-secondary);
+  gap: 4px;
+  height: 22px;
+  padding: 0 6px;
+  margin-left: -6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  /* 用 secondary 而不是 muted：#9a9ab0 / #666 这种值只适合纯装饰。
+     这行字是"有来源可看"的唯一提示，太淡就等于把来源藏死了。 */
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  line-height: 1;
+  cursor: pointer;
+  transition: var(--transition);
+}
+.ref-toggle:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+/* 箭头用 SVG 而不是 ▾ 字符：小字号下字符箭头各家字体渲染的粗细/位置都不一样，
+   在 11px 的标签后面经常缩成一个小点，看着像"没有可展开的东西"。 */
+.ref-caret {
+  flex: 0 0 auto;
+  width: 11px;
+  height: 11px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.15s;
+}
+.ref-sources.open .ref-caret {
+  transform: rotate(180deg);
+}
+.ref-list {
+  display: none;
+  margin-top: 2px;
+}
+.ref-sources.open .ref-list {
+  display: flex;
+  flex-direction: column;
+  /* 来源多时（模型有时一口气引十几条）不让气泡无限长高，内部滚动 */
+  max-height: 232px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+/* 竖排而不是平铺：一行一条，标题单行省略、域名贴右，
+   扫一眼就能看出「引了哪些站、引了几条」，平铺时长短不齐反而看不清。 */
+.ref-pill {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 6px;
+  border-radius: 6px;
   text-decoration: none;
   color: var(--text-primary);
-  transition: var(--transition);
-  overflow: hidden;
+  transition: background 0.12s;
 }
 .ref-pill:hover {
   background: var(--bg-hover);
-  border-color: var(--text-muted);
 }
-.ref-avatar {
+.ref-idx {
   flex: 0 0 auto;
-  width: 16px;
-  height: 16px;
-  border-radius: 4px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 10px;
-  font-weight: 700;
-  color: #fff;
-  line-height: 1;
+  min-width: 13px;
+  text-align: right;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 .ref-title {
-  font-size: 11.5px;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ref-host {
+  flex: 0 0 auto;
+  max-width: 132px;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .ref-ext {
   flex: 0 0 auto;
-  font-size: 10px;
+  font-size: var(--fs-xs);
   color: var(--text-muted);
+}
+/* 点正文 [n] 上标跳到的那一条：闪一下背景，否则展开一长串也不知道该看哪行。
+   从 0% 就是亮的 —— 先暗 0.3s 再亮会让人觉得"点了没反应"，而且那样只有
+   动画中段可见，验收截图抓不到。 */
+@keyframes refFlash {
+  0% { background: var(--bg-hover); }
+  100% { background: transparent; }
+}
+.ref-pill.ref-flash {
+  animation: refFlash 1.3s ease;
 }
 .ref-sup {
   color: #1565c0;
@@ -75,6 +127,9 @@
   margin-left: 1px;
   text-decoration: none;
   cursor: pointer;
+}
+.ref-sup:hover {
+  text-decoration: underline;
 }
 .dark .ref-sup {
   color: #82b1ff;
@@ -112,12 +167,12 @@
   opacity: 0.9;
 }
 .drop-overlay-text {
-  font-size: 20px;
+  font-size: var(--fs-2xl);
   font-weight: 600;
   letter-spacing: 0.5px;
 }
 .drop-overlay-hint {
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 400;
   color: #64748b;
 }

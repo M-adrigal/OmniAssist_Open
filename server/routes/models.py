@@ -661,8 +661,8 @@ def test_model(body: TestRequest, request: Request):
     import time as _time
     started = _time.time()
     try:
-        from openai import OpenAI
-        client = OpenAI(api_key=api_key, base_url=base_url or None, timeout=20.0, max_retries=0)
+        from agent.llm import make_openai_client
+        client = make_openai_client(api_key, base_url or "", timeout=20.0, max_retries=0)
         resp = client.chat.completions.create(
             model=model_id,
             messages=[{"role": "user", "content": "hi"}],

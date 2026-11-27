@@ -22,7 +22,7 @@ import threading
 import uuid
 
 from agent.agent import SimpleAgent
-from agent.tools import ToolRegistry
+from agent.tools import ToolRegistry, classify_skill_risk
 from agent.temperature import StaticPolicy
 from agent.logger import get_logger
 
@@ -32,17 +32,23 @@ logger = get_logger("pool")
 class AgentPool:
     """多 Agent 池，管理子 Agent 的创建、调度和生命周期"""
 
-    def __init__(self, llm_client, sandbox_pool, skill_registry):
+    def __init__(self, llm_client, sandbox_pool, skill_registry,
+                 disabled_skills_fn=None):
         """初始化 AgentPool
 
         Args:
             llm_client: LLMClient 实例（子 Agent 共享同一个 LLM 客户端）
             sandbox_pool: SandboxPool 实例（每用户独立沙箱）
             skill_registry: SkillRegistry 实例
+            disabled_skills_fn: 由调用方注入的「查某用户禁用技能名」回调。
+                agent 层不直接 import server.database（循环依赖 + 分层），
+                但子 Agent 必须遵守主对话的禁用开关，所以由 server 侧把这个
+                查询能力传进来。不传则退化为「不禁用任何技能」。
         """
         self.llm = llm_client
         self.sandbox_pool = sandbox_pool
         self.skill_registry = skill_registry
+        self._disabled_skills_fn = disabled_skills_fn
         self._profiles: dict[str, dict] = {}       # name → profile dict
         self._agents: dict[str, SimpleAgent] = {}   # name → SimpleAgent 实例
         self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=4)
@@ -76,7 +82,6 @@ class AgentPool:
                     continue
                 self._profiles[profile['name']] = profile
                 loaded.append(profile['name'])
-                logger.info(f"已加载 Agent 配置: {profile['name']}")
             except Exception as e:
                 logger.error(f"加载配置失败 {fname}: {e}")
 
@@ -127,11 +132,18 @@ class AgentPool:
                 skill = self.skill_registry.get_system_skill(skill_name)
                 if skill:
                     for script in skill.scripts:
+                        # 与主进程用同一个风险分级：子 Agent 内部工具若被判为
+                        # 需审批（例如误配了用户自建技能），run() 会拒绝执行，
+                        # 不再静默放行。
+                        risk, approval, risk_desc = classify_skill_risk(script)
                         tool_registry.register_tool(
                             name=script.name,
                             description=script.description,
                             parameters=script.parameters,
-                            func=self._make_tool_func(script)
+                            func=self._make_tool_func(script),
+                            risk_level=risk,
+                            require_approval=approval,
+                            risk_description=risk_desc,
                         )
 
             # 构建技能上下文（只注入分配的技能）
@@ -174,11 +186,68 @@ class AgentPool:
             return sandbox.execute(script.source, kwargs, user_id=user_id, public_id=public_id, tool_name=script.name)
         return executor
 
-    def _build_skill_context(self, skill_names: list) -> str:
+    def _build_request_registry(self, agent_name: str, user_id: int,
+                                blocked: set = None) -> ToolRegistry:
+        """按「本次请求 + 本用户」现建工具注册表。
+
+        这是权限放开后的关键：profile 的 assigned_skills 可以写系统技能，
+        也可以写**用户自己的技能**。但 Agent 实例是按名字全局复用的，
+        工具集绝不能挂在实例上，否则 A 用户的技能会漏给 B 用户。
+        每次委派现算一次，成本只是几十个 dict，换来的是归属隔离。
+
+        Args:
+            agent_name: Agent 名（用来取 profile 的 assigned_skills）
+            user_id: 内部整数 ID，决定能看到哪些用户技能
+            blocked: 本次要禁用的脚本名集合
+
+        Returns:
+            ToolRegistry: 只含该用户可用技能的工具集
+        """
+        reg = ToolRegistry()
+        profile = self._profiles.get(agent_name, {})
+        assigned = profile.get('assigned_skills', []) or []
+        blocked = blocked or set()
+
+        if not assigned or not self.skill_registry:
+            return reg
+
+        # get_enabled_skills 已按 user_id 合并（用户技能同名覆盖系统技能），
+        # 再按禁用名单过滤。没被分配到的技能不进子 Agent 的工具集。
+        try:
+            disabled_names = set()
+            if self._disabled_skills_fn and user_id:
+                disabled_names = self._disabled_skills_fn(user_id) or set()
+            enabled = self.skill_registry.get_enabled_skills(user_id, disabled_names)
+        except Exception as e:
+            logger.debug(f"构建子 Agent 技能集失败 (user={user_id}): {e}")
+            return reg
+
+        for skill_name in assigned:
+            skill = enabled.get(skill_name)
+            if not skill:
+                continue
+            for script in skill.scripts:
+                if script.name in blocked:
+                    continue
+                risk, approval, risk_desc = classify_skill_risk(script)
+                reg.register_tool(
+                    name=script.name,
+                    description=script.description,
+                    parameters=script.parameters,
+                    func=self._make_tool_func(script),
+                    risk_level=risk,
+                    require_approval=approval,
+                    risk_description=risk_desc,
+                )
+        return reg
+
+    def _build_skill_context(self, skill_names: list, user_id: int = None) -> str:
         """为子 Agent 构建精简的技能上下文
 
         Args:
             skill_names: 技能名称列表
+            user_id: 内部整数 ID。传了才看得到该用户自己的技能（权限放开后
+                子 Agent 可用用户技能），且尊重该用户的禁用开关。
 
         Returns:
             str: 技能上下文字符串
@@ -189,8 +258,23 @@ class AgentPool:
         parts = ["\n# 可用技能\n"]
         parts.append("以下是你可以使用的专业技能。当用户任务匹配某技能描述时，"
                      "请遵循该技能的指令执行。\n")
+
+        # 按用户取合并后的技能集（用户技能覆盖同名系统技能、禁用项被剔除）。
+        # 这里不能用全局缓存的实例上下文，否则 A 的技能说明会漏给 B。
+        pool = None
+        if user_id and self.skill_registry:
+            try:
+                disabled = set()
+                if self._disabled_skills_fn:
+                    disabled = self._disabled_skills_fn(user_id) or set()
+                pool = self.skill_registry.get_enabled_skills(user_id, disabled)
+            except Exception as e:
+                logger.debug(f"构建子 Agent 技能说明失败 (user={user_id}): {e}")
+        if pool is None:
+            pool = self.skill_registry.skills if self.skill_registry else {}
+
         for name in skill_names:
-            skill = self.skill_registry.get_system_skill(name)
+            skill = pool.get(name)
             if skill:
                 parts.append(skill.build_context())
                 parts.append("")
@@ -199,14 +283,30 @@ class AgentPool:
 
     # ---- 委派 ----
 
+    def _blocked_tools_for(self, user_id: int) -> set:
+        """当前用户禁用的技能对应的脚本（工具）名集合。
+
+        必须在每次委派时现算，不能缓存在 Agent 实例上——实例按 Agent 名全局复用，
+        A 用户禁用的技能不能带到 B 用户身上。
+        """
+        if not user_id or not self._disabled_skills_fn or not self.skill_registry:
+            return set()
+        try:
+            disabled = self._disabled_skills_fn(user_id) or set()
+            return self.skill_registry.get_script_names_of(disabled, user_id)
+        except Exception as e:
+            logger.debug(f"解析子 Agent 禁用技能失败 (user={user_id}): {e}")
+            return set()
+
     def delegate(self, agent_name: str, task: str, user_id: int = None,
-                 usage_sink=None) -> str:
+                 usage_sink=None, public_id: str = None) -> str:
         """委派任务给子 Agent，同步返回结果
 
         Args:
             agent_name: 目标 Agent 名称
             task: 任务描述
-            user_id: 用户 ID，用于文件输出隔离
+            user_id: 内部整数 ID，传给沙箱与工具执行，决定文件归属和 DB 权限
+            public_id: 对外 ID，传给沙箱做文件目录隔离
             usage_sink: 本次请求的 token 用量回传钩子。子 Agent 用的是全局 LLM 客户端，
                 不带 per-request 的 sink，必须靠线程作用域传下去，否则它的消耗会被丢弃。
 
@@ -220,28 +320,39 @@ class AgentPool:
         agent.reset()
         profile = self._profiles[agent_name]
         max_iter = profile.get('max_iterations', 5)
+        blocked = self._blocked_tools_for(user_id)
+        # 工具集与技能说明都按本次请求 + 本用户现建。Agent 实例虽按名字复用，
+        # 但放开用户技能后，挂在实例上的工具集等于把某个用户的技能漏给所有人。
+        reg = self._build_request_registry(agent_name, user_id, blocked)
+        skill_ctx = self._build_skill_context(
+            profile.get('assigned_skills', []) or [], user_id)
 
         from agent.llm import current_usage_sink, usage_scope
         sink = usage_sink or current_usage_sink()
 
         try:
             if sink is None:
-                result = agent.run(task, max_iterations=max_iter)
+                result = agent.run(task, max_iterations=max_iter, user_id=user_id,
+                                   public_id=public_id, blocked_tools=blocked,
+                                   registry=reg, skill_context=skill_ctx)
             else:
                 with usage_scope(sink):
-                    result = agent.run(task, max_iterations=max_iter)
+                    result = agent.run(task, max_iterations=max_iter, user_id=user_id,
+                                       public_id=public_id, blocked_tools=blocked,
+                                       registry=reg, skill_context=skill_ctx)
             return result
         except Exception as e:
             return f"[子Agent {agent_name} 执行异常] {type(e).__name__}: {str(e)}"
 
     def delegate_parallel(self, tasks: list, user_id: int = None,
-                          usage_sink=None) -> dict:
+                          usage_sink=None, public_id: str = None) -> dict:
         """并行委派多个任务给不同 Agent
 
         Args:
             tasks: [{"agent": "analyst", "task": "分析销售数据"}, ...]
             user_id: 用户 ID
             usage_sink: 本次请求的 token 用量回传钩子
+            public_id: 对外 ID，文件目录隔离用
 
         Returns:
             dict: {agent_name: result}
@@ -257,7 +368,8 @@ class AgentPool:
             task = t['task']
             timeout = self._profiles.get(name, {}).get('timeout', 60)
             # 线程本地变量不会跨线程池继承，必须显式把 sink 一起提交
-            f = self._executor.submit(self.delegate, name, task, user_id, usage_sink)
+            f = self._executor.submit(self.delegate, name, task, user_id,
+                                      usage_sink, public_id)
             futures[f] = (name, timeout)
 
         for f in concurrent.futures.as_completed(futures):
@@ -285,7 +397,8 @@ class AgentPool:
 
     def delegate_dynamic(self, system_prompt: str, task: str,
                          skills: list = None, user_id: int = None,
-                         max_iterations: int = 5, timeout: int = 60) -> str:
+                         max_iterations: int = 5, timeout: int = 60,
+                         public_id: str = None) -> str:
         """动态创建临时 Agent 执行任务，完成后自动释放
 
         适用于无对应固定 Agent 的一次性任务，Agent 即用即弃。
@@ -313,7 +426,7 @@ class AgentPool:
         }
         self.register(profile)
         try:
-            return self.delegate(temp_name, task, user_id)
+            return self.delegate(temp_name, task, user_id, public_id=public_id)
         finally:
             self.release_agent(temp_name)
 
@@ -333,7 +446,12 @@ class AgentPool:
             desc = profile.get('description', f'委派任务给{name}专家')
             # 闭包绑定 name，避免循环变量延迟绑定问题
             def make_func(n):
-                return lambda task, _user_id=None: self.delegate(n, task, _user_id)
+                # ToolRegistry.execute 只会注入目标函数签名里声明的 _user_id /
+                # _public_id。两个都必须显式声明，否则文件隔离用的 public_id
+                # 在这一层就被丢掉了（2026-11-27 修的洞）。
+                return lambda task, _user_id=None, _public_id=None: self.delegate(
+                    n, task, _user_id, public_id=_public_id
+                )
 
             target_registry.register_tool(
                 name=f"delegate_{name}",
@@ -401,7 +519,8 @@ class AgentPool:
             func=self._delegate_dynamic_tool
         )
 
-    def _delegate_parallel_tool(self, tasks: str, _user_id: int = None) -> str:
+    def _delegate_parallel_tool(self, tasks: str, _user_id: int = None,
+                                _public_id: str = None) -> str:
         """并行委派工具的执行函数，解析 JSON 并委派
 
         Args:
@@ -424,11 +543,12 @@ class AgentPool:
             if not isinstance(t, dict) or 'agent' not in t or 'task' not in t:
                 return f"错误：每个任务必须包含 agent 和 task 字段，当前值: {t}"
 
-        results = self.delegate_parallel(task_list, _user_id)
+        results = self.delegate_parallel(task_list, _user_id, public_id=_public_id)
         return json.dumps(results, ensure_ascii=False, indent=2)
 
     def _delegate_dynamic_tool(self, system_prompt: str, task: str,
-                                skills: str = None, _user_id: int = None) -> str:
+                                skills: str = None, _user_id: int = None,
+                                _public_id: str = None) -> str:
         """动态委派工具的执行函数，解析参数并委派
 
         Args:
@@ -452,6 +572,7 @@ class AgentPool:
             task=task,
             skills=skill_list,
             user_id=_user_id,
+            public_id=_public_id,
         )
 
     # ---- 生命周期 ----

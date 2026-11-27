@@ -1,0 +1,662 @@
+/* MCP 服务面板。
+ *
+ * 只做三件事的视觉：一行是一个实例（左信息 / 右操作）、状态靠一个点表达、
+ * 关掉的整行压暗。不加卡片阴影、不加装饰色条 —— 这个面板是拿来点的，
+ * 不是拿来看的。
+ *
+ * 尺寸走 .modal-content 统一规范（960×760）。
+ * 高度内部两段：列表自己滚、录入区钉在底部 ——
+ * 否则服务一多，想添加一个会先滚到底。
+ */
+
+/* 整体只留一个滚动条：body 自己滚，列表超过 44vh 后再自己滚。
+ *
+ * 试过「列表滚动 + 录入区钉在底部」的 flex 分配，但弹窗高度是 auto 时，
+ * 两个可收缩的 flex 子项会互相挤 —— 结果是粘贴区被压到 3 行高、最后几条
+ * 硬裁掉还没有滚动条。宁可让用户多滚一下，也不要「看不见还以为没解析出来」。
+ */
+.mcp-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+}
+
+.mcp-list {
+  flex: 0 0 auto;
+  max-height: 44vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  /* 滚动条贴着内容，别压到最后一行按钮上 */
+  padding-right: 2px;
+}
+
+.mcp-empty {
+  padding: 22px 14px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  font-size: var(--fs-base);
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.mcp-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-secondary, var(--bg));
+}
+
+.mcp-row.is-off {
+  opacity: 0.62;
+}
+
+.mcp-row-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.mcp-row-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: var(--fs-lg);
+}
+
+.mcp-alias {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.mcp-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: var(--fs-xs);
+  background: var(--bg-tertiary, rgba(127, 127, 127, 0.12));
+  color: var(--text-secondary);
+}
+
+.mcp-meta {
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+}
+
+/* 「3 个工具」是按钮：点开看清单。用按钮是为了能聚焦，不是装饰 */
+.mcp-meta-btn {
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+
+.mcp-meta-btn:hover {
+  color: var(--text-primary);
+}
+
+.mcp-row-url {
+  margin-top: 3px;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mcp-row-err {
+  margin-top: 4px;
+  font-size: var(--fs-sm);
+  color: var(--danger);
+  line-height: 1.5;
+  word-break: break-all;
+}
+
+/* 测试结论：一句话说清卡在哪 + 一个下一步动作。
+   用左侧竖条表达轻重，不给整块上底色 —— 列表里几块彩底会互相抢注意力，
+   而且「要你去填密钥」不是错误，染成红色等于骂用户。 */
+.mcp-diag {
+  margin-top: 8px;
+  padding: 6px 0 6px 10px;
+  border-left: 2px solid var(--border);
+}
+.mcp-diag.ok { border-left-color: var(--success); }
+.mcp-diag.warn { border-left-color: var(--warning); }
+.mcp-diag.bad { border-left-color: var(--danger); }
+
+.mcp-diag-title {
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+
+.mcp-diag-detail {
+  margin-top: 2px;
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.mcp-diag-act {
+  margin-top: 7px;
+}
+
+.mcp-diag-soon {
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+}
+
+/* 状态点：可用 / 待测 / 失败 / 关闭。不靠颜色唯一承载信息，旁边永远有文字 */
+.mcp-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--text-secondary);
+}
+.mcp-dot.ok { background: #2fa36b; }
+.mcp-dot.warn { background: #d99a2b; }
+.mcp-dot.err { background: var(--danger); }
+.mcp-dot.off { background: var(--border); }
+
+.mcp-row-ops {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+/* 开关：窄胶囊，开着是强调色。尺寸刻意小一号 —— 一行里它不该是最抢眼的东西 */
+.mcp-switch {
+  width: 34px;
+  height: 19px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-tertiary, rgba(127, 127, 127, 0.16));
+  position: relative;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+
+.mcp-switch > span {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: transform 0.16s ease;
+}
+
+.mcp-switch.on {
+  background: var(--accent, #4f7df3);
+  border-color: var(--accent, #4f7df3);
+}
+
+.mcp-switch.on > span {
+  transform: translateX(15px);
+}
+
+.mcp-op {
+  white-space: nowrap;
+}
+
+.mcp-op.danger {
+  color: var(--danger);
+}
+
+.mcp-cred-edit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.mcp-cred-edit input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 9px;
+  font-size: var(--fs-base);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text-primary);
+}
+
+/* ===== 工具清单（点「N 个工具」展开） ===== */
+.mcp-tools {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line-soft, var(--border));
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.mcp-tool {
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.mcp-tool-name {
+  flex: 0 0 auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--text-primary);
+}
+
+.mcp-tool-desc {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ===== 录入区 ===== */
+.mcp-add {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+}
+
+.mcp-tabs {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--border);
+}
+
+.mcp-tab {
+  padding: 7px 12px;
+  margin-bottom: -1px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: none;
+  font-size: var(--fs-base);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.mcp-tab:hover {
+  color: var(--text-primary);
+}
+
+.mcp-tab.active {
+  color: var(--text-primary);
+  font-weight: 500;
+  border-bottom-color: var(--accent, #4f7df3);
+}
+
+.mcp-tab-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 0 2px;
+}
+
+.mcp-form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 14px;
+  align-items: start;
+}
+
+.mcp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.mcp-field-wide {
+  grid-column: 1 / -1;
+}
+
+.mcp-field label {
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+}
+
+.mcp-field input,
+.mcp-field select {
+  width: 100%;
+  height: 32px;
+  padding: 0 9px;
+  font-size: var(--fs-base);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text-primary);
+  box-sizing: border-box;
+}
+
+.mcp-add-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mcp-status {
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+/* ===== 粘贴配置 ===== */
+.mcp-config-input {
+  width: 100%;
+  min-height: 96px;
+  max-height: 240px;
+  padding: 10px 12px;
+  box-sizing: border-box;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text-primary);
+}
+
+.mcp-config-input:focus {
+  outline: none;
+  border-color: var(--accent, #4f7df3);
+}
+
+.mcp-paste-ops {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.mcp-inline-check,
+.mcp-inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+}
+
+.mcp-inline-field select {
+  height: 28px;
+  padding: 0 6px;
+  font-size: var(--fs-sm);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text-primary);
+}
+
+/* 解析结果自己限高滚动：不能让整个弹窗滚 ——
+ * 弹窗滚起来时「下面还有三条」是看不出来的，用户会以为只解析出 3 条。 */
+.mcp-parse-out {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 264px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.mcp-parse-empty {
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.mcp-parse-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: var(--fs-sm);
+}
+
+/* 导不进来的那条：压暗但仍完整显示原因 —— 不能静默消失 */
+.mcp-parse-item.is-blocked {
+  opacity: 0.72;
+  background: var(--bg-secondary, var(--bg));
+}
+
+.mcp-parse-item input[type="checkbox"] {
+  margin-top: 2px;
+  flex: 0 0 auto;
+}
+
+.mcp-parse-main {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.mcp-parse-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.mcp-parse-alias {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--text-primary);
+}
+
+.mcp-parse-url {
+  margin-top: 2px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mcp-parse-note {
+  margin-top: 3px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+/* 不支持的原因会长到两三行，整段标红反而看不清 ——
+   用红只标那个小徽章，正文保持次要色 */
+.mcp-parse-note.is-bad {
+  color: var(--text-secondary);
+}
+
+.mcp-parse-badge {
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: var(--fs-xs);
+  line-height: 17px;
+  background: var(--bg-tertiary, rgba(127, 127, 127, 0.12));
+  color: var(--text-secondary);
+}
+
+.mcp-parse-badge.ok { color: #2fa36b; }
+.mcp-parse-badge.warn { color: #d99a2b; }
+.mcp-parse-badge.bad { color: var(--danger); }
+
+/* 窄屏：两列收成一列（宽度由 .modal-content 的 max-width 统一兜底） */
+@media (max-width: 980px) {
+  .mcp-form-grid {
+    grid-template-columns: 1fr;
+  }
+  .mcp-row-ops {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+}
+
+/* ===== 配置清单 =====
+ * 一份整段的 JSON，跟「表单填写 / 粘贴配置」是同一批数据的另一种看法。
+ *
+ * 为什么不做语法着色：着色要么引一个编辑器库，要么把一个高亮层叠在 textarea
+ * 底下 —— 后者要求两边的换行位置逐像素一致，长 URL 折一次行就错位，看着像
+ * 排版坏了。这里只做行号，报错时把光标送到那一行，定位需求已经满足。
+ */
+
+/* 包裹层只为「整块切走」，自身不占位：display:contents 让列表和录入区
+ * 仍然直接参与 .mcp-body 的 flex 布局，等于没加这一层。 */
+#mcp-view-list { display: contents; }
+
+.mcp-tabs-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.mcp-tabs-row .mcp-tabs {
+  flex: 0 1 auto;
+  border-bottom: none;
+}
+
+.mcp-cfg-open {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  transition: background var(--transition), color var(--transition);
+}
+
+.mcp-cfg-open:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.mcp-cfg {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  /* 定高：编辑器跟着内容伸缩会让「保存」按钮在点下去的瞬间跑掉 */
+  height: min(62vh, 560px);
+}
+
+.mcp-cfg-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mcp-cfg-spacer { flex: 1; }
+
+.mcp-cfg-back {
+  padding: 2px 0;
+  border: none;
+  background: none;
+  color: var(--text-secondary);
+  font-size: var(--fs-base);
+  cursor: pointer;
+}
+
+.mcp-cfg-back:hover { color: var(--text-primary); }
+
+/* 行号列和正文必须同字号、同行高、同上下内边距，否则第一行就错开。
+ * 行高写成固定像素而不是倍数：小数行高累积到第 40 行会差出一整行。 */
+.mcp-cfg-editor {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-tertiary, rgba(127, 127, 127, 0.06));
+}
+
+.mcp-cfg-gutter {
+  flex: 0 0 auto;
+  min-width: 40px;
+  margin: 0;
+  padding: 10px 8px 10px 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--fs-sm);
+  line-height: 20px;
+  text-align: right;
+  white-space: pre;
+  overflow: hidden;
+  color: var(--text-muted);
+  background: var(--bg-hover, rgba(127, 127, 127, 0.08));
+  border-right: 1px solid var(--border);
+  user-select: none;
+}
+
+.mcp-cfg-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 12px;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--fs-sm);
+  line-height: 20px;
+  /* 不折行：折了之后一个逻辑行占两个视觉行，行号就对不上了。
+   * 长地址横向滚动，比错位好。 */
+  white-space: pre;
+  overflow: auto;
+  tab-size: 2;
+}
+
+.mcp-cfg-foot { min-height: 18px; }
+
+.mcp-cfg-status {
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.mcp-cfg-status.ok { color: #2fa36b; }
+.mcp-cfg-status.bad { color: var(--danger); }
+
+/* 面板里的主按钮（保存 / 添加并测试）要是主色。.btn-sm 定义在 .btn-primary 之后，
+ * 两者都是单类选择器，后者的背景会被前者盖掉 —— 结果主按钮长成灰的，看着像不可点。 */
+#mcp-cfg-save,
+#mcp-btn-create {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+#mcp-cfg-save:hover:not(:disabled),
+#mcp-btn-create:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: #fff;
+}
+
+#mcp-cfg-save:disabled,
+#mcp-btn-create:disabled {
+  opacity: 0.55;
+  cursor: default;
+}

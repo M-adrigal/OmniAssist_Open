@@ -33,7 +33,7 @@
   gap: 10px;
   padding: 12px 16px;
   cursor: pointer;
-  font-size: 14px;
+  font-size: var(--fs-lg);
   color: var(--text-primary);
   transition: background 0.15s;
 }
@@ -72,7 +72,7 @@
   padding: 0 12px;
   border: 1px solid var(--line-strong);
   border-radius: 9px;
-  font-size: 13px;
+  font-size: var(--fs-base);
   background: var(--surface-dialog);
   color: var(--text-primary);
   transition: border-color 0.15s, box-shadow 0.15s;
@@ -89,7 +89,7 @@
   padding: 0 10px;
   border: 1px solid var(--line-strong);
   border-radius: 9px;
-  font-size: 13px;
+  font-size: var(--fs-base);
   background: var(--surface-dialog);
   color: var(--text-primary);
   cursor: pointer;
@@ -112,7 +112,7 @@
 }
 
 .cloud-table {
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 
 /* 文件名列允许截断，其余列按内容收紧，操作列固定右对齐 */
@@ -173,7 +173,7 @@
 .cloud-table .picker-file-icon {
   width: 22px;
   height: 22px;
-  font-size: 10px;
+  font-size: var(--fs-xs);
   border-radius: 6px;
   margin-right: 8px;
 }
@@ -183,7 +183,7 @@
   display: inline-block;
   padding: 2px 8px;
   border-radius: 6px;
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   line-height: 1.6;
   white-space: nowrap;
@@ -197,7 +197,7 @@
 .cloud-preview-panel {
   background: var(--bg-tertiary);
   border-radius: var(--radius);
-  font-size: 13px;
+  font-size: var(--fs-base);
   color: var(--text-primary);
   white-space: pre-wrap;
   word-break: break-word;

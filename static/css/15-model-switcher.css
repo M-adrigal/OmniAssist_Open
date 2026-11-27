@@ -7,68 +7,268 @@
  */
 
 /* ===== 模型切换（聊天工具栏） ===== */
-/* 与联网搜索/思考按钮同一视觉规格，只是它不是开关而是「当前值 + 下拉」 */
+/* 触发器是「一段文字」而不是按钮：模型名 + 强度名 + 向下的尖角。
+   强度用弱色——它修饰模型，不是第二个可选项；两个都做重会看不出主次。
+   不做胶囊底色：这一行已经有联网/权限两个胶囊，再来一个会把「发给谁、花多少钱」
+   混进「开没开某个功能」的视觉语汇里。 */
 .btn-model {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 8px 16px;
-  border-radius: 999px;
-  background: #F2F2F5;
-  border: 1px solid transparent;
-  color: var(--text-secondary);
-  font-size: 13px;
-  font-weight: 400;
+  gap: 5px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--fs-base);
+  font-weight: 500;
   cursor: pointer;
   transition: background var(--transition), color var(--transition);
-  max-width: 260px;
+  max-width: 300px;
+  /* 面板就压在它正上方，浮层的下投影会落在这一行字上（实测把白色压成 #aaa，
+     看起来像禁用态）。抬到浮层之上，阴影就不再盖住这段文字。
+     196 是刻意的：比面板(190)高、比模态框(200)低 —— 曾经用 300/305，
+     结果设置弹窗打开时面板和这行字浮在弹窗上面，看着像弹窗坏了。 */
+  position: relative;
+  z-index: 196;
 }
-.btn-model:hover { background: var(--bg-tertiary); }
+.btn-model:hover { background: var(--bg-hover); }
+.btn-model:active { transform: scale(0.985); }
 .btn-model span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .btn-model svg { flex: 0 0 auto; }
-.dark .btn-model {
-  background: #2a2a2a;
-  color: #cccccc;
+
+/* 强度名：弱色 + 紧贴模型名，读起来是一个短语（"V4.1 Flash 高"） */
+.model-effort {
+  flex: 0 0 auto;
+  /* 英文档位名比中文单字笔画细，--text-muted(#9a9ab0) 在 13px 下发虚，
+     抬到 secondary 才和模型名分得清主次又读得出「Max」 */
+  color: var(--text-secondary);
+  font-weight: 400;
+  letter-spacing: 0.1px;
 }
-.dark .btn-model:hover { background: #333333; }
+.btn-model:hover .model-effort { color: var(--text-primary); }
+/* 深色下 --text-muted(#666) 在 #111 上会糊成一片，单独抬一档 */
+.dark .model-effort { color: #9e9e9e; }
+.dark .btn-model:hover .model-effort { color: #c8c8c8; }
 
 .btn-model.open .mm-btn-chevron { transform: rotate(180deg); }
 .btn-model .mm-btn-chevron {
   flex: 0 0 auto;
-  opacity: 0.55;
+  opacity: 0.6;
   transition: transform var(--transition);
 }
+.btn-model.open { background: var(--bg-hover); }
 
 .chat-input-toolbar { position: relative; }
 
-/* 模型下拉：单行列表（图标 + 名称 + 徽标 + 右侧数值/勾）+ 底部固定入口 */
+/* 模型下拉：两层——强度（大字 + 滑块）与模型列表（点模型名进入） */
 .model-menu {
   position: absolute;
-  bottom: 46px;
-  left: 0;
-  z-index: 300;
-  width: 380px;
+  bottom: 47px;
+  right: 0;   /* 兜底：JS 会按触发器的右缘改写 inline right */
+  z-index: 190;   /* 必须 < .modal 的 200，详见 .btn-model 的注释 */
+  width: 360px;
   max-width: calc(100vw - 48px);
   display: flex;
   flex-direction: column;
   background: var(--bg-primary);
   border: 1px solid var(--border);
-  border-radius: 14px;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.05);
+  border-radius: 16px;
+  /* 投影只朝上：面板紧贴工具栏弹出，向下的投影会直接落在「模型名 + 强度」
+     这一行字上，把白色压成 #aaa（看着像禁用）。它上方是空白/消息区，
+     向上投影同样是"浮起"的读法，且不碰任何文字。 */
+  box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.13), 0 0 0 1px rgba(16, 24, 40, 0.05);
   overflow: hidden;
 }
 .dark .model-menu {
-  border-color: #3a3a3a;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6), 0 2px 8px rgba(0, 0, 0, 0.4);
+  /* 浮层要浮在输入卡(#202027)之上：用 --bg-primary(#111) 会比输入卡更暗，
+     看起来像在卡片上开了个洞，而不是弹出一层。抬到比卡面亮一档 */
+  background: #24242b;
+  border-color: #383842;
+  /* 同上：只朝上投影。深色下 0.45 的黑影会把下方那行白字直接压成 #aaa */
+  box-shadow: 0 -8px 26px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.04);
 }
 .model-menu.hidden { display: none; }
 
+.mm-view { display: flex; flex-direction: column; }
+/* 不用写 .mm-view.hidden 的 display:none —— 02-base.css 的全局 .hidden 已带 !important */
+
+/* 第一层：强度 */
+#mm-view-effort { padding: 14px 14px 10px; gap: 4px; }
+
+/* 当前强度：全场唯一的大字，用强调色。它承担「现在是什么档」的判断，
+   滑块只承担「拖到哪一档」，两者不重复承担同一件事。 */
+.mm-effort-name {
+  text-align: center;
+  font-size: var(--fs-xl);
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: 0.3px;
+  color: var(--accent);
+  min-height: 22px;
+}
+.dark .mm-effort-name { color: #60a5fa; }
+
+/* 模型行：整行可点，进第二层。中间对齐，弱色，跟强度大字是主从关系 */
+.mm-model-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  padding: 2px 6px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-base);
+  cursor: pointer;
+  transition: color var(--transition);
+}
+.mm-model-row:hover { color: var(--text-primary); }
+.mm-model-row span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mm-model-row .mm-row-chevron { flex: 0 0 auto; opacity: 0.55; }
+
+/* ===== 强度滑块 =====
+   轨道、填充、圆点、刻度全部自己画，真实的 <input type=range> 透明覆盖在上面。
+   用原生 range 而不是自写拖动：键盘、触屏、无障碍读屏都是白送的。
+   但 range 设成 step="any"（连续）而不是 step=1：连续才拖得动、才有"吸"的过程，
+   离散档位由 JS 在松手时吸附（见 onThinkSliderChange）。 */
+.mm-slider {
+  --p: 33.333%;
+  position: relative;
+  height: 34px;
+  /* 左右各留 11px（圆点半径）：拉到两端时圆点要能完整地探出轨道，
+     否则 Max 档的球会被浮层内边距切掉半颗 */
+  margin: 6px 11px 2px;
+}
+.mm-slider-rail {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 14px;
+  transform: translateY(-50%);
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+}
+/* --bg-tertiary(#2a2a2a) 贴在 #111 的浮层上，轨道边界几乎消失，抬一档才看得出长度 */
+.dark .mm-slider-rail { background: #3a3a3a; }
+.mm-slider-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: var(--p);
+  border-radius: 999px;
+  background: var(--accent);
+  /* 松手吸附时"吸"过去的那一下；拖动中由 .dragging 关掉，否则圆点会落后于手指 */
+  transition: width 0.22s cubic-bezier(0.22, 1.2, 0.36, 1);
+}
+
+/* 四个档位点占据 0 / 33.3 / 66.7 / 100%：最低档在轨道起点，最高档点满整条轨道。
+   首尾两个点就落在轨道圆角的中心，不再内缩 —— 内缩会让"Max"看起来永远差一截。 */
+.mm-slider-ticks i {
+  position: absolute;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  margin: -2.5px 0 0 -2.5px;
+  border-radius: 50%;
+  background: rgba(16, 24, 40, 0.3);
+  transition: background 0.16s ease, opacity 0.16s ease;
+}
+/* 首尾两点内缩半个圆角半径：点正好落在圆角弧上时，白色只画出半颗，
+   在蓝色轨道边缘上看起来像被咬掉一口。内缩 7px 后四点都落在直线段内，
+   位置仍与四档一一对应（只是不再贴在轨道端头的弧面上）。 */
+.mm-slider-ticks i:nth-child(1) { left: 7px; }
+.mm-slider-ticks i:nth-child(2) { left: calc(7px + (100% - 14px) / 3); }
+.mm-slider-ticks i:nth-child(3) { left: calc(7px + (100% - 14px) * 2 / 3); }
+.mm-slider-ticks i:nth-child(4) { left: calc(100% - 7px); }
+/* 已到的刻度在蓝色填充上，必须白色才看得见；当前档那一点被圆点盖住，不必点亮 */
+.mm-slider-ticks i.on { background: #ffffff; }
+.dark .mm-slider-ticks i { background: rgba(255, 255, 255, 0.34); }
+.dark .mm-slider-ticks i.on { background: #ffffff; }
+
+/* 圆点：白球压在蓝色填充上，是整块唯一的"实体"，视线自然落到它上面 */
+.mm-slider-knob {
+  position: absolute;
+  top: 50%;
+  left: var(--p);
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(0, 0, 0, 0.04);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  transition: left 0.22s cubic-bezier(0.22, 1.2, 0.36, 1);
+}
+
+/* 拖动中：圆点必须跟手，任何过渡都会让它落后于指针 */
+.mm-slider.dragging .mm-slider-knob,
+.mm-slider.dragging .mm-slider-fill { transition: none; }
+
+.mm-slider input[type="range"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+/* 显式给拇指尺寸：拖动范围按拇指中心计算，不给尺寸会内缩掉一截，
+   点击轨道端点时值不跟手 */
+.mm-slider input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 22px;
+  height: 22px;
+}
+.mm-slider input[type="range"]::-moz-range-thumb {
+  width: 22px;
+  height: 22px;
+  border: 0;
+}
+/* 焦点只在键盘操作时出现（鼠标点完不残留光圈） */
+.mm-slider:has(#mm-range:focus-visible) .mm-slider-rail {
+  box-shadow: 0 0 0 3px rgba(25, 118, 210, 0.22);
+}
+.dark .mm-slider:has(#mm-range:focus-visible) .mm-slider-rail {
+  box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.28);
+}
+
+/* 第二层：模型列表的头部返回 */
+.mm-back {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 12px 14px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  text-align: left;
+  transition: color var(--transition);
+}
+.mm-back:hover { color: var(--text-primary); }
+.mm-back svg { flex: 0 0 auto; opacity: 0.7; }
+
 .mm-list {
-  max-height: 304px;
+  /* 面板从底部工具栏往上弹，高度必须自己能收：矮窗口下 304px 会把浮层顶出可视区 */
+  max-height: min(304px, 42vh);
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 6px;
@@ -96,6 +296,10 @@
 }
 .mm-item:hover { background: var(--bg-hover); }
 .mm-item.active { background: var(--bg-hover); }
+/* 深色浮层抬到 #24242b 之后，--bg-hover(#2a2a2a) 几乎看不出悬停；
+   改用低透明度白 —— 对任意底色都成立，不依赖底色具体值 */
+.dark .mm-item:hover,
+.dark .mm-item.active { background: rgba(255, 255, 255, 0.07); }
 
 /* 首字图标：没有厂商 logo 资源，用显示名首字符占位，保证同族模型可扫读 */
 .mm-ico {
@@ -108,7 +312,7 @@
   border-radius: 8px;
   background: var(--bg-tertiary);
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 600;
   line-height: 1;
   user-select: none;
@@ -126,7 +330,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13.5px;
+  font-size: var(--fs-base);
   font-weight: 500;
   color: var(--text-primary);
 }
@@ -138,7 +342,7 @@
 .mm-tag {
   padding: 4px 6px;
   border-radius: 6px;
-  font-size: 10.5px;
+  font-size: var(--fs-xs);
   line-height: 1;
   white-space: nowrap;
   background: var(--bg-tertiary);
@@ -149,10 +353,13 @@
   color: #b2650f;
 }
 .dark .mm-tag-user { color: #e0a458; }
+/* 同理：标签与首字图标靠底色区分，深色浮层变亮后 --bg-tertiary 不够 */
+.dark .mm-tag,
+.dark .mm-ico { background: rgba(255, 255, 255, 0.09); }
 
 .mm-ctx {
   flex: 0 0 auto;
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -162,63 +369,15 @@
 }
 .dark .mm-check { color: #5b9bf0; }
 
-/* 模型下拉里的思考强度：三档分段，和选模型是同一类设置 */
-.mm-think {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 16px;
-  border-top: 1px solid var(--border);
-}
-.mm-think-label {
-  font-size: 12.5px;
-  color: var(--text-secondary);
-}
-.mm-seg {
-  display: inline-flex;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 8px;
-  background: var(--bg-secondary);
-}
-.mm-seg button {
-  padding: 4px 12px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 12px;
-  cursor: pointer;
-  transition: background var(--transition), color var(--transition);
-}
-.mm-seg button:hover { color: var(--text-primary); }
-.mm-seg button.active[data-think="off"] {
-  background: var(--bg-tertiary);
-  color: var(--text-primary);
-}
-.mm-seg button.active[data-think="low"] {
-  background: rgba(16, 185, 129, 0.16);
-  color: #059669;
-}
-.mm-seg button.active[data-think="high"] {
-  background: rgba(59, 130, 246, 0.16);
-  color: #2563eb;
-}
-.dark .mm-seg { background: #232323; }
-.dark .mm-seg button.active[data-think="off"] { background: #3a3a3a; color: #fff; }
-.dark .mm-seg button.active[data-think="low"] { color: #34d399; }
-.dark .mm-seg button.active[data-think="high"] { color: #60a5fa; }
-
 .mm-empty {
   padding: 20px 14px;
   text-align: center;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   line-height: 1.8;
   color: var(--text-secondary);
 }
 .mm-empty span {
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
 }
 
@@ -232,7 +391,7 @@
   border-top: 1px solid var(--border);
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   text-align: left;
   cursor: pointer;
   transition: background var(--transition), color var(--transition);

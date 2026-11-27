@@ -44,7 +44,7 @@ class CleanupScheduler:
         self._stop.clear()
         self._thread = threading.Thread(target=self._loop, name="cleanup-scheduler", daemon=True)
         self._thread.start()
-        logger.info(f"清理任务已启动 (间隔 {self._interval}s, 首次延迟 {self._first_delay}s)")
+        logger.debug(f"清理任务已启动 (间隔 {self._interval}s, 首次延迟 {self._first_delay}s)")
 
     def stop(self, timeout=5):
         self._stop.set()

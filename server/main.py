@@ -18,7 +18,7 @@ sys.path.append(os.path.join(_project_root, "agent"))
 
 from agent.config import AgentConfig
 from agent.llm import LLMClient
-from agent.tools import ToolRegistry
+from agent.tools import ToolRegistry, classify_skill_risk
 from agent.agent import SimpleAgent
 from agent.main import _create_executor
 from agent.sandbox import SandboxPool
@@ -145,30 +145,9 @@ signal.signal(signal.SIGINT, _signal_handler)
 atexit.register(_cleanup)
 
 
-def _classify_skill_risk(script) -> tuple:
-    """根据技能执行模式与来源判定工具的审批风险。
-
-    设计要点（纵深防御）：
-    - 系统内置技能（is_system=True）视为可信，在已加固的沙箱中执行，免审批；
-      local_execution 系统技能标为 read 级（展示用），不会触发确认弹窗。
-    - 用户自建技能（is_system=False）不可信，local_execution 标为 exec、
-      http_request 标为 write，且 require_approval=True —— 必须经过聊天框确认，
-      防止 LLM 自动执行用户自定义的危险代码。
-
-    Returns:
-        (risk_level, require_approval, risk_description)
-    """
-    mode = getattr(script, "execution_mode", "local_execution")
-    is_sys = getattr(script, "is_system", True)
-    if mode == "local_execution":
-        if is_sys:
-            return ("read", False, "系统技能：在沙箱中执行自定义代码（已隔离）")
-        return ("exec", True, "执行你自定义的 Python 代码（沙箱隔离，执行前需你确认）")
-    if mode == "http_request":
-        if is_sys:
-            return ("read", False, "系统技能：向外部接口发起请求")
-        return ("write", True, "向外部地址发起自定义请求（执行前需你确认）")
-    return ("safe", False, "")
+# 风险分级唯一真相源在 agent.tools，此处保留同名的进程内别名：
+# 子 Agent 的内部工具注册也调同一个函数，避免两处各写一套规则后漂移。
+_classify_skill_risk = classify_skill_risk
 
 
 def init_services():
@@ -228,7 +207,7 @@ def init_services():
     # 初始化技能注册中心
     _skill_registry = SkillRegistry()
     system_skills = _skill_registry.load_system_skills(skills_dir)
-    logger.info(f"已加载 {len(system_skills)} 个系统技能: {system_skills}")
+    logger.info(f"已加载 {len(system_skills)} 个系统技能")
 
     _tool_registry = ToolRegistry()
 
@@ -253,7 +232,7 @@ def init_services():
             require_approval=_require_approval,
             risk_description=_risk_desc,
         )
-    logger.info(f"从技能中注册了 {len(skill_scripts)} 个工具脚本")
+    logger.debug(f"从技能中注册了 {len(skill_scripts)} 个工具脚本")
 
     # 注册联网搜索工具（主进程执行，不走沙箱）
     # 设计口径：**搜索是平台能力，不是用户代码**，所以放在主进程 ——
@@ -346,15 +325,17 @@ def init_services():
         func=_web_search_tool,
         risk_level="safe",
     )
-    logger.info("已注册联网搜索工具 web_search（主进程执行，不走沙箱；供应商 tavily/deepseek 可切换）")
 
-    # 初始化多 Agent 池
-    _agent_pool = AgentPool(_llm_client, _sandbox_pool, _skill_registry)
+    # 初始化多 Agent 池。注入禁用技能查询：子 Agent 必须遵守用户在上面对
+    # 技能的开关，否则关掉的技能仍能被「委派」这条路绕过。
+    from server.database import get_disabled_system_skills
+    _agent_pool = AgentPool(_llm_client, _sandbox_pool, _skill_registry,
+                            disabled_skills_fn=get_disabled_system_skills)
     profiles_dir = os.path.join(base_dir, "agent", "profiles")
     pool_agents = _agent_pool.load_profiles(profiles_dir)
     if pool_agents:
         _agent_pool.register_as_tools(_tool_registry)
-        logger.info(f"已加载 {len(pool_agents)} 个子 Agent: {pool_agents}")
+        logger.info(f"已加载 {len(pool_agents)} 个子 Agent")
 
     # 注册 Skill 编辑器工具（用户级 Skill CRUD）
     from agent.skill_editor import create_user_skill, update_user_skill, delete_user_skill, list_user_skills
@@ -475,7 +456,6 @@ def init_services():
             list_user_skills(_user_id), ensure_ascii=False
         )
     )
-    logger.info("已注册 Skill 编辑器工具（create/update/delete/list）")
 
     # 注册用户级密钥管理工具（仅操作调用者自身 _user_id 的密钥，无 admin 门禁）
     _tool_registry.register_tool(
@@ -519,7 +499,6 @@ def init_services():
         ),
         risk_level="write", risk_description="删除私有密钥：{key_name}",
     )
-    logger.info("已注册用户密钥管理工具（set/list/delete_user_secret）")
 
     # 注册技能模板安装工具
     _tool_registry.register_tool(
@@ -537,7 +516,6 @@ def init_services():
             install_skill_template(template_name, _user_id), ensure_ascii=False
         )
     )
-    logger.info("已注册技能模板安装工具（install_skill_template）")
 
     # 注册任务复盘工具
     from agent.task_reviewer import log_task_execution, review_recent_tasks, analyze_and_suggest, clear_reviews
@@ -563,7 +541,6 @@ def init_services():
             analyze_and_suggest(_user_id), ensure_ascii=False
         )
     )
-    logger.info("已注册任务复盘工具（review/analyze）")
 
     # 注册意图关键词更新工具
     from agent.intent_keywords import update_user_keywords
@@ -582,13 +559,15 @@ def init_services():
             {"success": update_user_keywords(_user_id, keywords)}, ensure_ascii=False
         )
     )
-    logger.info("已注册意图关键词更新工具")
 
-    # ============ 注册诊断与管理工具（admin 限定，见 agent/diagnostics.py） ============
+    # ============ 注册诊断工具（admin 限定，只读；见 agent/diagnostics.py） ============
+    # 边界（2026-11-27 收紧）：只把"看状态"的工具交给对话。
+    # 重启服务 / 删文件 / 改名 / 列文件结构 / 读项目文件 这 5 项**不再注册**，
+    # 模型在对话里看不到也调不到；函数实现保留在 diagnostics.py 作运维后手，
+    # 用户在终端或界面自行操作，不走"聊天里一句话触发"这条路。
     from agent.diagnostics import (
-        diag_read_logs, diag_service_status, diag_restart_service,
-        diag_check_env, diag_db_query, diag_read_file,
-        diag_list_files, diag_delete_file, diag_rename_file,
+        diag_read_logs, diag_service_status,
+        diag_check_env, diag_db_query,
         diag_validate_skill,
     )
 
@@ -616,17 +595,6 @@ def init_services():
         lambda _user_id=None: diag_service_status(_user_id),
     )
     _reg(
-        "diag_restart_service",
-        "【管理员】受控重启主服务。会先停掉旧进程再拉起新服务，当前请求可能短暂中断，稍后刷新即可。用于修复依赖/代码更新后需重启的场景。",
-        {"type": "object", "properties": {}},
-        lambda _user_id=None: diag_restart_service(_user_id),
-        risk_level="exec", risk_description="重启主服务（当前连接将短暂中断）",
-        # 该工具会终止当前服务进程 → 禁止在流式响应生成期间执行，
-        # 否则服务会自杀（generator already executing + 本轮上下文丢失）。
-        # 事故记录：2026-10-23 11:16:25。改为延迟到本轮回复结束后执行。
-        block_during_stream=True,
-    )
-    _reg(
         "diag_check_env",
         "【管理员】结构化只读环境检查（不开放自由 shell）。check_type 取值：python_version / pip_package(需 value=包名) / file_exists(需 value=相对路径) / port_listen(需 value=端口)。",
         {"type": "object", "properties": {
@@ -644,43 +612,6 @@ def init_services():
         lambda sql, _user_id=None: diag_db_query(sql, _user_id),
     )
     _reg(
-        "diag_read_file",
-        "【管理员】读取项目内的配置/技能定义/沙箱脚本（白名单目录+扩展名，禁止密钥文件）。用于直接查看代码定位语法错误等问题。",
-        {"type": "object", "properties": {
-            "path": {"type": "string", "description": "相对项目根目录的路径，如 agent/skills/document/SKILL.md"},
-        }, "required": ["path"]},
-        lambda path, _user_id=None: diag_read_file(path, _user_id),
-    )
-    _reg(
-        "diag_list_files",
-        "【管理员】列出 document_output 下已生成的文件（只读展示）。target_user_id 为空则列出所有用户。",
-        {"type": "object", "properties": {
-            "target_user_id": {"type": "integer", "description": "可选，按用户过滤；不传则列出全部"},
-        }, "required": []},
-        lambda target_user_id=None, _user_id=None: diag_list_files(target_user_id, _user_id),
-    )
-    _reg(
-        "diag_delete_file",
-        "【管理员】删除 document_output 下的某个生成文件（写操作，带审计）。",
-        {"type": "object", "properties": {
-            "rel_path": {"type": "string", "description": "相对项目根目录的文件路径，必须位于 document_output 下"},
-        }, "required": ["rel_path"]},
-        lambda rel_path, _user_id=None: diag_delete_file(rel_path, _user_id),
-        # 删除是**不可逆**写操作，审批级别必须 ≥ 重命名（此前误标 safe，
-        # 模型删用户文件可以一个确认都不弹 —— 2026-10-27 工具表审计发现）
-        risk_level="write", risk_description="删除文件：{rel_path}",
-    )
-    _reg(
-        "diag_rename_file",
-        "【管理员】重命名 document_output 下的某个生成文件（写操作，带审计）。new_name 仅限文件名。",
-        {"type": "object", "properties": {
-            "old_rel_path": {"type": "string", "description": "原文件相对路径"},
-            "new_name": {"type": "string", "description": "新文件名（不含路径）"},
-        }, "required": ["old_rel_path", "new_name"]},
-        lambda old_rel_path, new_name, _user_id=None: diag_rename_file(old_rel_path, new_name, _user_id),
-        risk_level="write", risk_description="重命名文件：{old_rel_path} → {new_name}",
-    )
-    _reg(
         "diag_validate_skill",
         "【管理员】校验 SKILL.md 格式是否合法、字段(name/description)是否完整、正文是否非空。保存前可先调用此工具自检。",
         {"type": "object", "properties": {
@@ -688,7 +619,44 @@ def init_services():
         }, "required": ["skill_md"]},
         lambda skill_md, _user_id=None: diag_validate_skill(skill_md, _user_id),
     )
-    logger.info("已注册诊断与管理工具（9个，admin限定）")
+
+    # ============ MCP 自服务工具（按人，不限定 admin） ============
+    # 模型看不到「这个平台的 MCP 配在哪、改完要不要重启」，遇到用户丢过来的一份
+    # MCP 说明文档，只能用别家的常识回答「改完重启客户端」。这组工具补的就是这个缺口：
+    # 能查现状、能探一个地址、能建一条（但建出来是关的，且不收凭据）。
+    from server.mcp_agent_tools import mcp_add, mcp_list, mcp_probe
+
+    _reg(
+        name="mcp_list",
+        desc="列出当前用户已接入的 MCP 服务：名字、远程地址还是本地命令、开关状态、工具数量、最近一次问题。"
+             "用户问「我接了哪些」「某个服务为什么用不了」时先调它，不要凭印象回答。",
+        params={"type": "object", "properties": {}},
+        fn=lambda _user_id=None: mcp_list(_user_id),
+    )
+    _reg(
+        name="mcp_probe",
+        desc="探测一个 MCP 服务能提供哪些工具：给 http/https 地址，或给一行本地命令（管理员）。"
+             "只连一次看清单，不写库、不注册、不收密钥。用户给了一个 MCP 地址想让接入时，先探再决定怎么配。",
+        params={"type": "object", "properties": {
+            "target": {"type": "string", "description": "http/https 地址，或一行本地命令，如 python3 /path/server.py"},
+        }, "required": ["target"]},
+        fn=lambda target, _user_id=None: mcp_probe(target, _user_id),
+    )
+    _reg(
+        name="mcp_add",
+        desc="新增一条 MCP 服务记录。建出来是**关闭**状态，也不接受密钥（密钥只能用户本人在界面里填）。"
+             "用它可以替用户省掉填名字和地址这两步。",
+        params={"type": "object", "properties": {
+            "alias": {"type": "string", "description": "服务名，只能字母、数字、下划线，会成为工具名前缀"},
+            "target": {"type": "string", "description": "http/https 地址，或一行本地命令"},
+            "risk_level": {"type": "string", "description": "read / write / exec，默认 read"},
+        }, "required": ["alias", "target"]},
+        fn=lambda alias, target, risk_level="read", _user_id=None: mcp_add(
+            alias, target, risk_level, _user_id),
+        risk_level="write",
+        risk_description="新增 MCP 服务：{alias} ← {target}",
+    )
+    logger.info(f"内置工具注册完成（共 {len(_tool_registry.list_tools())} 个）")
 
     thinking_mode = "low"
     context_limit = ""
@@ -700,7 +668,7 @@ def init_services():
         thinking_mode = _config.get("thinking_mode", "low")
         context_limit = _config.get("context_limit", "")
 
-    if thinking_mode not in ("off", "low", "high"):
+    if thinking_mode not in ("off", "low", "high", "max"):
         thinking_mode = "low"
 
     # 温度策略：默认 auto（按任务类型选基准 + 迭代收敛），可由配置覆盖
@@ -747,6 +715,11 @@ def get_sandbox_pool():
     return _sandbox_pool
 
 
+def get_tool_registry():
+    """全局工具注册表。MCP 面板改完定义后要把旧工具摘掉，需要拿到它。"""
+    return _tool_registry
+
+
 def get_agent_pool() -> AgentPool:
     return _agent_pool
 
@@ -787,10 +760,9 @@ def refresh_global_llm():
 
     _llm_client._api_key = cfg["api_key"]
     _llm_client._base_url = cfg.get("base_url", "")
-    _llm_client.client = __import__("openai").OpenAI(
-        api_key=cfg["api_key"],
-        base_url=cfg.get("base_url", "")
-    )
+    # 与 agent/llm.py 同一套出网策略：国内厂商直连，避免继承到已失效的本机代理
+    from agent.llm import make_openai_client
+    _llm_client.client = make_openai_client(cfg["api_key"], cfg.get("base_url", ""))
     _llm_client.model = cfg.get("model_name", "")
 
     context_limit = cfg.get("context_limit", "")
@@ -816,11 +788,12 @@ async def lifespan(app: FastAPI):
     admin_pw = init_db()
     pw_file = os.path.join(os.path.dirname(DB_PATH), ".db_web_password")
 
+    logger.info("=" * 60)
+    logger.info("OmniAssist 已启动")
+    logger.info("访问地址: http://localhost:17520")
+    logger.info("=" * 60)
+
     if admin_pw:
-        logger.info("=" * 60)
-        logger.info("OmniAssist 已启动")
-        logger.info(f"访问地址: http://localhost:17520")
-        logger.info("=" * 60)
         logger.info("默认管理员账号: admin")
         # 初始口令只打到控制台，绝不写进日志文件（logs/ 下的文件管理员可下载）
         print(f"    默认管理员初始密码: {admin_pw}")
@@ -836,11 +809,6 @@ async def lifespan(app: FastAPI):
         except Exception:
             pass
     else:
-        logger.info("=" * 60)
-        logger.info("OmniAssist 已启动")
-        logger.info(f"访问地址: http://localhost:17520")
-        logger.info("=" * 60)
-
         if not os.path.isfile(pw_file):
             new_pw = _generate_random_password(8)
             from server.database import _hash_password, _get_connection
@@ -891,7 +859,7 @@ async def lifespan(app: FastAPI):
                         f"(新增 {sum(len(d['added']) for d in _rec['detail'])}，"
                         f"清除幽灵 {sum(len(d['removed']) for d in _rec['detail'])})")
         else:
-            logger.info("用户技能表对账完成：无需修正")
+            logger.debug("用户技能表对账完成：无需修正")
     except Exception as e:
         logger.warning(f"用户技能表对账失败（已忽略，不影响启动）: {e}")
 
@@ -907,7 +875,7 @@ async def lifespan(app: FastAPI):
                 f"异常 {len(_pr['orphan'])} 个（详见 usage_pending 表）"
             )
         else:
-            logger.info("用量 pending 对账完成：无中断/异常")
+            logger.debug("用量 pending 对账完成：无中断/异常")
     except Exception as e:
         logger.warning(f"用量 pending 对账失败（已忽略，不影响启动）: {e}")
 
@@ -945,7 +913,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-AUTH_WHITELIST = {"/api/auth/login", "/api/auth/captcha", "/api/health", "/login.html", "/favicon.ico"}
+AUTH_WHITELIST = {"/api/auth/login", "/api/auth/captcha", "/api/health", "/api/weather/current", "/login.html", "/favicon.ico"}
 
 # 处于"必须修改初始密码"状态时仍允许访问的端点（改密、登出、查自身、健康检查）
 _MUST_CHANGE_ALLOW = {
@@ -953,6 +921,11 @@ _MUST_CHANGE_ALLOW = {
     "/api/auth/logout",
     "/api/auth/me",
     "/api/health",
+    # 主页面必须能打开：登录页在 must_change_password 时会跳到
+    # /?must_change_password=1，由前端弹改密框。拦掉 "/" 会让它被弹回
+    # /login.html，再登录再弹回 —— 新用户永远到不了改密界面。
+    # 这里只放行页面本身，API 仍按下面的 403 拦截，不存在绕过。
+    "/",
 }
 
 
@@ -1005,7 +978,9 @@ async def auth_middleware(request: Request, call_next):
                     status_code=403,
                     content={"detail": "请先修改初始密码后再使用", "must_change_password": True},
                 )
-            return RedirectResponse(url="/login.html")
+            # 其他页面（/usage 等）送回主页面的改密入口，而不是登录页：
+            # 回到登录页会再次跳 "/?must_change_password=1"，又形成循环。
+            return RedirectResponse(url="/?must_change_password=1")
 
     resp = await call_next(request)
 
@@ -1404,9 +1379,7 @@ def _start_sqlite_web():
     time.sleep(1)
 
     if _start_db_auth_proxy(DB_PROXY_PORT, DB_BACKEND_PORT, web_password_hash):
-        logger.info(f"数据库管理代理已启动(仅本地回环): http://127.0.0.1:{DB_PROXY_PORT}")
-        logger.info("使用管理员账号(admin)登录即可访问")
-        logger.info(f"数据库文件: {DB_PATH}")
+        logger.info(f"数据库管理界面: http://127.0.0.1:{DB_PROXY_PORT}（仅本地，admin 登录）")
 
 
 def _start_db_auth_proxy(proxy_port: int, backend_port: int, password_hash: str) -> bool:

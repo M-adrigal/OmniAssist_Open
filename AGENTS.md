@@ -2,7 +2,7 @@
 
 ## 1. 项目概述
 
-轻量级 AI Agent 框架：技能系统、多 Agent 池、自然语言创建技能、多用户管理、流式对话，提供 Web 与终端两种交互方式。
+轻量级 AI Agent 框架：技能系统、多 Agent 池、自然语言创建技能、多用户管理、流式对话，提供 Web 与终端两种交互方式。每个用户有一份可自定义的形象，可接 MCP 外部工具，消息能用浏览器原生语音朗读，底部状态栏按当前会话显示用量与上下文。
 
 管理员账号 `admin`，初始密码随机生成，只打印在首次启动的控制台，首次登录强制改密。
 
@@ -29,6 +29,11 @@
 | `SANDBOX_PIP_INDEX` | 沙箱依赖安装的 pip 镜像源 |
 | `REDIS_URL` | 审批与信任模式共享存储；多 worker 部署必须设，留空用进程内存 |
 | `AGENT_STREAM_STOP_GRACE` | 客户端断开后后台任务自动取消的宽限秒数，默认 60，0 表示关闭 |
+| `PARALLEL_TOOL_MAX_WORKERS` | **单批**线程数，默认 4；`<=0` 整批退化为串行。只管一批，不是全服上限 |
+| `PARALLEL_GLOBAL_FAST` / `PARALLEL_USER_FAST` | 快池（纯本地计算）全局 / 单用户额度，默认 16 / 4 |
+| `PARALLEL_GLOBAL_NET` / `PARALLEL_USER_NET` | 网络池（搜索、抓网页）额度，默认 8 / 4 |
+| `PARALLEL_GLOBAL_HEAVY` / `PARALLEL_USER_HEAVY` | 重池（沙箱执行、生成文档、**所有未登记工具**）额度，默认 3 / 2。2C2G 机器不要调高：一个名额≈一份独立 Python 解释器的内存 |
+| `PARALLEL_ACQUIRE_TIMEOUT` | 等额度的超时秒数，默认 120；超时返回错误给模型，不绕过额度 |
 
 ## 3. 常用命令
 
@@ -36,7 +41,6 @@
 pip install -r requirements.txt
 python server/main.py          # Web 服务，默认 http://localhost:17520
 cd agent && python main.py     # 终端模式
-python scripts/run_tests.py    # 全量回归测试
 python scripts/clean_orphans.py           # 查孤儿数据（默认只报告，--apply 才删）
 ```
 
@@ -72,7 +76,15 @@ python scripts/clean_orphans.py           # 查孤儿数据（默认只报告，
 | 改前端请求 | `05-chat-actions.js` / `06-attachments-files.js` 等 | 请求体字段与 `server/models.py` 对齐 → 跑 `check_contract.py` + `test_send_body.py` |
 | 改样式 | `static/css/` 对应职责文件 | 文件顺序即层叠顺序 → 跑 `check_static.py` + `test_frontend_flows.py` |
 | 改沙箱边界 | `agent/sandbox.py` | 删 `os.*` 前先查标准库是否依赖它（`os.open` → `tempfile`）→ 跑 `test_sandbox_compat.py` |
+| 改并行 / 并发额度 | `agent/parallel_executor.py` | 额度令牌只包住「执行那一刻」，**绝不能包住审批等待**（用户不点确认会把全服堵死）。新执行路径必须过 `execute_gated()` / `execute_batch()` → 跑 `test_parallel_executor.py` |
+| 改系统提示词 | `agent/agent.py` 的 `_TOOL_BATCH_RULE` / `_DELIVERABLE_RULE` | 不要写具体工具名，名字会漂；判据写成条件式而不是罗列 → 跑 `test_prompt_tools.py` |
 | 改技能存储 | `skill_editor.py` / `skill_sync.py` / `skill_upload.py` | 上传技能是 DB-only，对账必须跳过它 → 跑 `test_skill_sync.py` + `test_skill_upload.py` |
+| 改用量聚合 / 明细 | `usage_store.list_session_usage` / `session_detail` + `routes/usage.py` + `usage.js::openDetail` | 无会话调用（形象生成、记忆整理）的 `session_id` 是 NULL：按它单键 `GROUP BY` 会把不同功能并成「（无会话）」一行；明细拿空串拼 `/session/` 直接 404。合成键要带 `user_id`（全平台视图不能并人）→ 跑 `test_usage_orphan.py` |
+| 改 MCP 接入 | `agent/mcp_client.py` / `mcp_stdio.py` + `server/mcp_*` + `routes/mcp.py` + `js/16-mcp-panel.js` | 远程 HTTP 与本地 stdio 两条路分开验；stdio 仅管理员可配置、在主进程起子进程，不进沙箱 → 跑 `test_mcp_*` |
+| 改朗读 | `js/17-tts.js` / `20-tts-settings.js` | `speechSynthesis` 是全局单例，切换会话、发消息、重生成都要 `ttsStop()`；音色名以真实浏览器读回值为准，别照系统命令猜 → 跑 `test_tts.py` / `test_tts_settings.py` |
+| 改状态栏统计 | `server/context_usage.py` + `js/18-context-usage.js` / `19-token-usage.js` | 上下文未设上限时只写「未设上限」，不编造百分比；压缩原文与压缩版同事务写，归档失败就不压缩 → 跑 `test_context_usage.py` / `test_status_chips.py` |
+| 改对话工具表 | `server/main.py` 的注册处 + `agent/tools.py::classify_skill_risk` | 运维类工具只保留函数、不注册给对话；测试名单必须从注册项反推，不能从 `def diag_*` 反推 → 跑 `test_diag_tool_gate.py` / `test_prompt_tools.py` |
+| 改用户产出目录 | `server/database.py::_output_root()` / `_create_user_directories()` | 生产库在 `data/` 时用项目根，临时库用临时目录旁的目录。测试造用户不要往项目 `document_output` 建目录 → 跑 `test_dual_id.py` |
 
 ## 5. 架构约束
 
@@ -94,13 +106,15 @@ agent/                  核心（不依赖 server/）
   skill_sync.py         磁盘 ↔ user_skills 表对账（磁盘为真相源）
   skill_risk.py         上传技能风险扫描（P0 拒绝 / P1 需确认 / P2 放行）
   loop_guard.py         迭代级循环防护
-  parallel_executor.py  多工具并行
+  parallel_executor.py  多工具并行 + 三层并发额度（快 / 网络 / 重）
   diagnostics.py        diag_* 管理员工具
   intent_keywords.py    用户级意图关键词
   task_reviewer.py      任务复盘
   file_parser.py        文件解析（含图片多模态）
   tool_secrets.py       工具级密钥
   user_secrets.py       用户级密钥
+  mcp_client.py         MCP 客户端（远程 Streamable HTTP：JSON / SSE 两种响应）+ 按 transport 分发
+  mcp_stdio.py          MCP 客户端（本地命令型：拉起子进程、按行 JSON、失败分三类）
   crypto_utils.py       加解密
   profiles/             子 Agent 配置
   skills/               系统技能 + user/{db_id}/ + .trash/
@@ -119,18 +133,45 @@ server/                 Web 层
   search_client.py      搜索与抓取客户端
   search_runtime.py     搜索缓存与计数
   user_tools.py         用户技能脚本注册为工具
+  context_usage.py      上下文占用统计（请求级快照，不落库）
+  avatar_spec.py        形象定义的结构 / 规模 / 越界校验 + 官方设计提示词读取
+  avatar_store.py       user_avatar 表（每人一份形象，覆盖内置 chat）
+  mcp_store.py          mcp_servers（平台目录）+ user_mcp_servers（开关、凭据、请求头，按人）
+  mcp_config_parse.py   解析各家客户端的配置文本（只解析不落库，凭据明文不出服务端）
+  mcp_config_file.py    配置清单：渲染成整份 JSON + 存回来时对账（条目全量、字段部分）
+  mcp_tools.py          MCP 工具注册为工具（前缀隔离 / 风险分级 / 定义指纹热更新）
+  mcp_agent_tools.py    给 agent 的三件套：mcp_list / mcp_probe / mcp_add（加但不开）
   cleanup_scheduler.py  后台清理
   _restart_helper.py    自重启辅助进程
+  prompts/              随代码走的提示词（命名与用途对应，别散落在各路由里）
+    avatar_design.md    形象生成提示词（上游 skills/generate-avatar 原文）
   routes/               auth / chat / config / models / files / sessions / skills /
-                        skill_upload / upload / users / memory / approval / usage / audit
+                        skill_upload / upload / users / memory / approval / usage / audit /
+                        weather（登录页天气背景，公开端点）/ avatar（形象读写与生成）/
+                        mcp（MCP 服务目录、开关、凭据、测试连通、贴配置解析与导入）
 
 static/
   index.html            主界面
   login.html            登录页（单文件，不共用 css）
   usage.html + usage.js 用量看板
-  js/                   15 个，顺序加载、共享全局作用域
-  css/                  19 个，顺序即层叠顺序
-  img/                  登录页背景
+  js/                   顺序加载、共享全局作用域（数量看目录，别写死）
+    11c-bot-avatar.js   形象引擎接线：欢迎页 logo 位 + 执行态悬浮头像 + 姿态映射
+    11e-avatar-shapes.js 引擎包外的 16 个预设形状
+    11d-avatar-panel.js 形象面板：预设 / 换色 / 自然语言生成 / 保存与恢复默认
+    16-mcp-panel.js     MCP 服务面板：目录 / 按人开关 / 自己的凭据 / 表单与粘贴配置两种录入
+    17-tts.js           朗读：文本提纯 / 音色打分 / 全局单例状态
+    18-context-usage.js 上下文占用环与明细
+    19-token-usage.js   当前会话 Token 用量 chip 与明细
+    20-tts-settings.js  朗读设置：本机音色列表 / 选择 / 试听
+    weather-bg.js       天气 → 底景/色罩/星光：纯函数算场景，applyScene 写 CSS 变量
+    weather-fx.js       降水层：canvas 画雨丝与雪花，precipSpec → 粒子 → 逐帧推进
+    weather-video-manifest.js
+                        底景视频清单（构建脚本生成，勿手改）：每段的亮度与路径
+  css/                  顺序即层叠顺序
+  img/                  登录页底图
+  video/                登录页底景视频：晴/多云/阴/雾/雪/夜六段 + poster/ 首帧
+  vendor/open-bot-avatar/
+                        形象引擎 IIFE 产物（open-bot-avatar.min.js + NOTICE + LICENSE）
 
 scripts/                运维脚本 + 回归测试
 data/                   运行时数据（不提交）
@@ -145,11 +186,32 @@ logs/                   日志（不提交）
 - 数据库只通过 `server/database.py` 访问，用 `_get_connection()` 取线程本地连接
 - 工具由 `skill_registry.py` 从 `agent/skills/` 加载脚本，AST 解析生成定义，`ToolRegistry.register_tool()` 注册执行器
 - 路由：登录页 `/static/login.html`，主页 `/static/index.html`，API 前缀 `/api/`
-- **状态持久化**：思考模式（`off`/`low`/`high`）存 `localStorage` 且同步到服务端 `model_configs.thinking_mode`，两端须一致；温度策略仅存服务端，前端不缓存
+- **状态持久化**：推理强度（`off`/`low`/`high`/`max`）存 `localStorage` 且同步到服务端 `model_configs.thinking_mode`，两端须一致；温度策略仅存服务端，前端不缓存。`max` 只有支持它的模型才真正生效（DeepSeek 的 `reasoning_effort` 支持 `max`），其余由 `model_gateway` 按 `cap.max_effort` 落回 `high`，不透传非法值
 - **并发切换**：`switchSession` 用 `_switchLock` + `_switchSeqId` 防并发混乱，`deleteSession` 用 `_deleteLock`
 - **消息字段兼容**：`search`/`thought`/`tools` 均为可选字段，新增时保持向后兼容；`renderHistoryMessage()` 通过 `hasMeta` 判断是否用三段式布局
+- **并发三层**：单批线程数 → 单用户额度 → 全局额度，越往外越紧。工具按资源成本分**快 / 网络 / 重**三池，未登记工具默认进重池（漏登记只会限得更紧，不会失控）。满额是排队 + 超时，不是绕过
+- **登录页天气背景分五层**：`weather.py`（IP→城市→WMO 代码→九档天象，永不抛 500）→ `weather-bg.js`（天象+时段 → 底景键、亮度增益、暖/冷/灰/暗/星/云）→ 底景视频（九档天象收敛成六段「世界」，见 `SKY_TO_BG`）→ CSS 色罩（只过渡 opacity，因为渐变之间无法插值）→ `weather-fx.js`（降水画在 canvas 上，**雨不来自视频**：素材站没有「天空+雨丝」，所有雨景都是街面或车内）。改其中任何一层的字段名，另一层静默不生效
+- **底景视频必须亮度归一**：六段素材原生亮度差三倍（雪 171 / 多云 121 / 夜 29），`clipGain()` 用 `baseLuma / luma` 拉回同一基准，否则换天气时整页亮度会跳一截。`luma` 是 ffmpeg 量出来的，写在 `weather-video-manifest.js`，只能由 `scripts/build_weather_video.py` 生成
+- **底景视频必须是 2560×1440**：Retina 下视口是 2560 物理像素，低于这个尺寸就要浏览器运行时放大，边缘成涂抹块——表现只是「有点糊」，不报错。素材站最高只有 1080p，所以 2560 由编码时 `lanczos + unsharp` 放大（`WIDTH=2560 / CRF=26 / SHARPEN=0.5`，夜景 0.25），价值在于把放大从浏览器挪到编码器。清单记 `w`/`h` 并由测试断言，降下去会红
+- **视频层失效要退回渐变**：清单缺失、素材 404、`prefers-reduced-motion`、省流量模式，都必须安静退回 `--scene-photo` 的渐变底。`preload="none"` 只是首屏不抢带宽，真决定要放时必须把 `preload` 抬回 `auto` 并 `load()`——否则一直不发起请求，而「解码出首帧才淡入」在等这个请求，画面永远停在渐变底
+- **左上角信息块（定位 · 天象 / 日期 · 时间）是独立 DOM，不参与背景合成**：两行，上行「在哪、外面什么样」，下行「什么时候」——四段挤一行会变成一串等权重的字，城市就不成其为起点。订阅 `start({onUpdate})` 拿同一份 payload。四条口径：①城市中文名靠 `ipwho.is?lang=zh-CN`，不带参数返回的是 "Nanchang"/"Jiangxi Sheng"，不要自己维护拼音表（表永远不全）；②时钟与日期共用 `localParts()`——各算一次的话跨零点会一行显示今天、一行显示昨天；优先用接口的 `utc_offset`（按经纬度算），但 `offline` 时它是 `0`，必须判 `timezone` 非空才用，否则整行跳到 UTC；③`.scene-meta [hidden] { display: none }` 必须显式写——作者样式的 display 会覆盖 UA 的 `[hidden]`，症状是「写了 hidden 照样显示」；④天象图标与中文名同在 `weather-bg.js`（`SKY_ICON` / `SKY_LABEL`），测试按 `SKIES` 反查两份名单，加一档天象漏写图标会红
+- **内网/本机访问时 IP 定位不生效**：`_is_routable()` 对私有地址直接返回 False，城市固定回落到 `WEATHER_FALLBACK_CITY`（默认北京），天气也是那个城市。本地预览想看真实数据就 `WEATHER_FALLBACK_CITY=宜春`，或从公网 IP 访问
+- **天气源必须是两个，且顺序会自己调**：`api.open-meteo.com` 在国内网络下经常 TLS 握手超时（同一台机器同一分钟，一次 1.2s 通、下一次 12s 无响应），只有一个源时它一抖整块就 `offline`，左上角空一片——用户看到的是「定位和天气都没了」。备用源 `wttr.in`（同样免 key），失败后 10 分钟内排到后面，回来自动换回。两条必须记住：①**wttr 用的是 WWO 代码表**（113 晴 / 116 多云 / 119 阴），和 WMO 区间完全错开，拿错表不报错、只会把晴天显示成「阴」，所以 `_WWO_TO_SKY` 与 `_WMO_TO_SKY` 是两张独立的表；②**wttr 不返回 `is_day`**，按当天日出日落 + 定位带回来的时区偏移算，因此 `_resolve_location()` 要顺手把 `tz`/`tz_offset` 带下来
+- **`source` 有三档空状态，别混用**：`degraded`＝位置查到了、天气取不到（只显示城市）；`offline`＝连定位都失败（只留日期时间）。前端还要求**有温度才显示天气段**——占位的 `sky=clear` 单独摆出来没有信息量，还会让人以为真查到了
+- **形象存 `user_avatar`，不塞 `model_configs`**：那张表的语义是模型与凭据，还有「平台默认 → 个人覆盖」的合并逻辑，形象跟模型无关；混放会让将来清理模型配置顺手把形象带走。`user_id` 一律 `db_id`。服务端（`avatar_spec.py`）只查结构 / 规模 / 越界，**几何合法性以引擎 `validateAvatar()` 为准**——复刻判定等于维护第二份几何规则，引擎升级后表现为「保存成功但画出来是错的」
+- **自然语言生成形象必须关思考**：`ModelGateway(name).build_params(False, temperature=0.4)` 取 `api_params` 的 `extra_body` / `reasoning_effort` 透传给 `llm.chat`。实测开思考 11.2s 且 `content` 为空（输出预算全烧在 reasoning 上），关思考 2.3s 出合法 JSON。超时用模块级线程池 `submit().result(timeout=100)`，**不能 `with ThreadPoolExecutor(...)`**——`with` 退出会等线程跑完
+- **执行态悬浮头像的忙碌判据必须先判会话存在**：`if (!state.currentSessionId) return false`。缺这一句时 `streamingSessionId === currentSessionId` 是 `null === null` 恒真，任务结束后头像还在转（同类错在会话浮标忙碌圈上已经犯过）。姿态映射集中在 `11c-bot-avatar.js`，不要在 `04-stream.js` 里就地翻译事件名
+- **「要不要常驻」只能看当前会话自己的容器**：`state.sessionContainers[sid].element.querySelector('.welcome-message')`，**不能全文档查**。`deleteSession` 会往 `__default__` 容器塞一张欢迎页留着（隐藏但仍在 DOM），全文档查询命中它 → 判成「还在欢迎页」→ 删掉新建的空对话再点回原对话，头像就再也不出现。`deleteSession` 还要主动调一次 `botAvatarFloatSync()`，这条路径不经过 `showSessionContainer`（`createSession` 走 `showSessionContainer(null)`，那里面已统一调用）
+- **毛绒材质只能靠 `material:'fluffy'`，不要自己用 SVG 滤镜去凑**：引擎的 fluffy 是 WebGL2 的毛发几何（每根毛发一个 instanced 四边形 + 立体布光），**拿不到 WebGL2 时它静默降级成 flat，只在控制台 warn 一句**——所以在无 GPU 的无头环境里 flat 与 fluffy 的截图逐像素相同。曾经据此判定「材质无效」把它删掉、改用 `feDisplacementMap` 补绒边，结果在真实浏览器里最像样的效果被关掉。**要验这件事只能查源码，不能看截图**。每个 fluffy 实例各占一个 WebGL 上下文，所以按实例分配：欢迎页 / 悬浮头像 / 面板大预览给 fluffy（≤3），七个预设缩略图一律 `material:'flat'`（同挂 7 个会吃光配额，只剩第一个能画出来）。会话容器是隐藏保留的，隐藏容器里的头像照样占上下文 → 切会话时 `botAvatarPrune()` 回收。SVG 滤镜只作为「无 WebGL2」与 flat 实例的兜底，**且 fluffy 实例必须摘掉它**（`.bot-av-fluffy canvas{filter:none}`，真毛发上再叠位移会把毛尖揉成锯齿），「传不传材质」与「叠不叠滤镜」必须由同一个 `BOT_HAS_WEBGL2` 决定。兜底滤镜本身必须是「先膨胀再位移」：`feDisplacementMap` 只搬像素不产生像素，少了 `feMorphology dilate` 轮廓不会往外长（只做位移实测毛长 0.44px，等于没有）；末尾必须 `feComposite in="SourceGraphic" operator="over"` 把原图压回去，否则噪声把眼睛拧歪；**不要用 `operator="in"` 给毛层上色**——取交集会把轮廓外的毛全裁光；滤镜区域 -40%/180%；host 要 `overflow: visible`
+- **「待机活泼」来自 `mood:'happy'`，不是另写一个动画**：`state` 只管动作（往哪看、怎么晃），眼睛形状是独立字段 `mood`（只有 `neutral`/`happy`）。`happy` = `eyes.arc=1`（弯成 ^ ^），配上 `idle` 会额外带出 0.92 秒周期的呼吸弹跳（lift 3.2 单位 + sx/sy 挤压回弹）。**不传 `mood` 就一直站在那儿**（只有 0.9 单位呼吸），表现为「毛绒有了但没精神」。`waiting` 必须是 `neutral`：那条分支写着 `eyes.slit = 1 - eyes.arc`，happy 会把「眯着眼等批准」算成 0，看起来像在笑。幅度用 `OpenBotAvatar.computePose({state,mood,time,seed})` 量（纯函数，不用挂实例；实测 neutral 0.89 / happy 3.19），**不要用截图验**——无头没 WebGL2 时毛发层根本不画
+- **装 SVG 滤镜/符号的 `<svg>` 必须是流外元素**（`position:absolute; width:0; height:0`）：它是 `body` 的第一个子元素，`width/height=0` 不等于不占位——inline 元素照样撑出一个行盒（实测 18px），把 `#app` 顶下去；而 `#app` 是 `height:100vh`，于是整页下移 18px、底部被切、文档多出纵向溢出（还会带出滚动条）。症状是「页面偏移」而不是报错。不要用 `display:none`（部分浏览器解析不到里面的滤镜）。测试锁 `#app` 顶端与底端都贴住视口
+- **形象面板的版面是三个耦合值**：预览 200（展台 216）、弹窗 680、预设 7 格一行。缩略图放大到 52 之后，4 列两行会顶出 774 的可视高度（`min(86vh,880px)` @900 窗口），把「颜色」压到滚动区外。测试锁三条：预览 ≥190、弹窗 ≥660、七格 `offsetTop` 相同。姿态/表情两行在侧栏里（97px，远小于展台 216），不参与撑高——**弹窗要不要滚动只取决于视口高度，别拿小窗口的截图当回归**
+- **首屏空态只有形象与名字，不要再加能力卡/标语**：那四张卡讲的是"能干什么"，侧栏技能列表和输入区开关已经能看出来，占掉首屏一半高度只为了让人多读四行字（用户明确要求整块删掉）。删完后欢迎页靠 `margin: auto 0` 垂直居中，而 `auto` 要有剩余空间才生效 → `.session-messages` 必须 `flex: 1 0 auto`，否则欢迎页又贴回 76px 顶部留白下面。**首屏 HTML 有两份**（`index.html` 静态首屏 + `01-core.js::_welcomeHtml()` 给每个会话容器重建用），改一处漏一处会出现「第一条消息前一个样、新建对话后另一个样」
+- **形象面板的预设缩略图宿主必须显式给宽高**：`.av-preset-thumb` 是 `span`，在 `align-items:center` 的纵向 flex 里宽度收缩为 0，引擎会量到 0 宽并建 0 宽画布——症状是「格子里只剩标签、没有图」，不报错
+- **模型客户端一律用 `agent/llm.py::make_openai_client()` 构造**：国内厂商与内网端点走 `trust_env=False` 直连，其余沿用环境代理。本机代理端口随会话变，进程继承到一个死端口后所有模型请求只会报 `Connection error.`，而手 curl 又是通的（curl 读当次的环境变量）。构造点有三处：`LLMClient.__init__` / `refresh`、`main.py::refresh_global_llm()`、`routes/models.py` 的连通性测试——漏一处就是「换台机器就挂」
+- **`stream_options` 的降级重试只认「上游明确拒绝」**（400/422 或报文点名）。对任意异常都降级，会把网络错误写成「上游拒绝 stream_options」，把排查引向参数问题
 
-### 最容易踩的 9 条
+### 最容易踩的 10 条
 
 1. **双 ID**：DB 整数外键、沙箱 venv 目录、trust owner 用 `db_id`；JWT、前端、文件路径用 `public_id`。传错静默返回空
 2. **沙箱里删危险函数 ≠ 安全**：`os.open` 删了 `tempfile` 就瘫，pandas/PIL/openpyxl 全废。要换成带同样校验的包装；`_safe_import` 钩子每次 `import os` 都会重删一遍，必须把受控版本装回去
@@ -160,8 +222,9 @@ logs/                   日志（不提交）
 7. **重新生成不带历史图片**：历史不记录原轮上传清单，全发会回到图片叠加问题
 8. **迁移脚本要在改目录/改令牌载荷之前跑完**：`migrate_public_id.py` 未跑完就重启，存量用户全部 401
 9. **f-string 替换字段不能嵌同种引号**：`f"{d["k"]}"` 仅 3.12+ 支持，3.10/3.11 导入即 SyntaxError
+10. **并发额度绕不过去才有意义**：新增任何「执行工具」的分支都要走 `execute_gated()` / `execute_batch()`，直调 `registry.execute()` 等于不受任何限额（`chat.py` 的单工具分支曾经就是）。串行降级分支同样要过闸门
 
-34 个架构小节的完整说明在 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
+各架构小节的完整说明在 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
 
 | 主题 | 小节 |
 |---|---|
@@ -170,13 +233,14 @@ logs/                   日志（不提交）
 | 日志 | 5.6 日志系统 |
 | 沙箱与审批 | 5.7 用户沙箱隔离 · 5.11 审批与权限模式 · 5.14 自伤型工具隔离 · 5.26 沙箱兼容性 |
 | 技能系统 | 5.8 双仓库 · 5.13 磁盘为真相源 · 5.15 软删除与保留期 · 5.21 用户自助上传 |
-| 模型与用量 | 5.16 全局/个人配置隔离 · 5.19 用量双轨 · 5.20 记账时机 · 5.24 中断对账 |
+| 模型与用量 | 5.16 全局/个人配置隔离 · 5.19 用量双轨 · 5.20 记账时机 · 5.24 中断对账 · 5.36 出网代理陷阱 |
 | 上下文与多模态 | 5.17 图片支持 · 5.22 图片只发本轮 + 文档按需注入 |
 | 循环与编排 | 5.23 循环防护判据 |
 | 可观测与质量 | 5.9 意图关键词 · 5.10 任务复盘 · 5.12 执行审计 · 5.25 质量评估集 · 5.27 流程级缺陷 |
 | 会话与权限 | 5.28 `/reset` 是上下文边界 · 5.29 模型可见性在解析层生效 |
 | 记忆 | 5.30 记忆是第三份用户数据 · 5.32 段注册表 + 条目存储 · 5.33 进化通道 |
 | 存储 | 5.31 数据库连接线程共享，用完不许关 |
+| 形象 | 5.35 每人一份的几何描述（结构校验 / 生成关思考 / 执行态悬浮） |
 
 ## 6. NEVER 规则
 
@@ -198,71 +262,11 @@ logs/                   日志（不提交）
 
 ## 7. 测试
 
-测试脚本在 `scripts/` 下。
+回归测试、静态门禁与质量评测脚本由维护者持有，**不随公开仓分发**（其中含验收标准与评测集）。
 
-```bash
-python3 scripts/run_tests.py                  # 全量，自动挑解释器、判依赖
-python3 scripts/run_tests.py --list           # 列出用例与依赖
-python3 scripts/run_tests.py --only 技能,循环    # 按名字子串筛
-python3 scripts/run_tests.py --skip-chrome    # 无 GUI 环境
-```
+公开仓只带运行与升级所需的 5 个脚本：`deploy.sh`、`build_sandbox_venv.py`、`migrate_public_id.py`、`migrate_timezone.py`、`clean_orphans.py`。
 
-新增测试放 `scripts/test_*.py` 即被自动发现；在 `run_tests.py` 的 `DESC` 补一行说明，并按需登记到 `NEEDS_FASTAPI` / `NEEDS_OPENAI` / `NEEDS_CHROME`。
-
-部分用例依赖特定环境，缺失时总入口会跳过而非失败：
-
-| 依赖 | 脚本 |
-|---|---|
-| `fastapi` | `test_doc_on_demand`、`test_image_round_isolation`、`test_model_config`、`test_skill_upload`、`test_usage_pending`、`test_security_fixes`、`test_memory_routes`、`test_user_skill_scripts` |
-| `openai` | `test_usage_calibration` |
-| 无头 Chrome | `test_frontend_flows`、`test_send_body` |
-| 真实 Redis | `test_redis_live`（先 `bash scripts/dev_redis.sh start`） |
-| 真实沙箱子进程 | `test_sandbox_compat` |
-
-测试脚本统一用 `importlib.util.spec_from_file_location` 按路径加载模块，绕开 `server/__init__.py` 的 fastapi 导入。
-
-### 检查脚本
-
-```bash
-python3 scripts/check_static.py       # CSS 变量 / JS 顶层重名 / HTML 引用 / 选择器笔误
-python3 scripts/check_contract.py     # 端点 / SSE 事件 / 请求体字段
-python3 scripts/test_frontend_flows.py  # 真实页面主流程（无头 Chrome）
-python3 scripts/test_sandbox_compat.py  # 沙箱兼容性与安全性
-```
-
-质量评估：`scripts/eval_samples.py` 是 75 条样本的唯一真相源，`eval_agent.py` 跑批采集，`build_eval_sheet.py` 汇总成表格。过程类指标自动判；任务达成与幻觉需人工判。
-
-### 前端类型检查
-
-前端是原生 JS 平铺加载，没有构建步骤；`tsconfig.json` 只用于**类型检查**（`noEmit`），不产出任何文件。浏览器直接加载 `static/js/*.js`，行为与之前完全一致。
-
-```bash
-npm i                    # 只装 typescript（devDependency），每台机器一次
-npm run typecheck        # = tsc --noEmit -p tsconfig.json
-```
-
-已接入 `run_tests.py`（`test_frontend_types.py`）：没装 node 或没装依赖时**跳过而非失败**。
-
-它挡的是「数百个顶层符号共享一个全局作用域」带来的两类事故（当前 `check_static.py` 口径下 319 个）：
-
-| 场景 | 能否拦住 |
-|---|---|
-| 全局函数改名但漏改调用方（如 `showToast`） | 能。实测改一个名字抓出 139 处 |
-| 跨文件用了未定义的变量 / 函数 | 能（TS2304） |
-| 顶层重名（与 `check_static.py` 互补） | 能（重复声明） |
-| 对具体元素调用不存在的方法 | 能（元素类型已知时） |
-| 对 `any` 参数瞎调方法 | **不能**——参数是 `any` 时编译器无能为力 |
-
-`static/js/global.d.ts` 是刻意放宽的兜底声明：`$`/`querySelector` 的返回值在标准库里是 `Element`，但代码大量读 `value`/`dataset`/`checked`。把这些成员补声明到 `Element` 上，避免 200+ 条噪音；**新增代码仍应用具体元素类型**（如 `HTMLInputElement`）以获得严格检查。
-
-### 提交前门禁
-
-```bash
-python3 scripts/run_tests.py
-python3 scripts/check_contract.py --strict
-python3 scripts/check_static.py
-npm run typecheck
-```
+本文其它位置出现的 `python3 scripts/xxx.py`（`run_tests` / `check_*` / `test_*` / `eval_*`）是维护者自用命令，公开仓不含这些文件。
 
 ## 8. 提交约定
 

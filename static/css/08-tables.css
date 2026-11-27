@@ -20,7 +20,7 @@
 .cloud-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 
 /* 表头：小字、无底色块、只留一条底线，视觉上"轻"于数据 */
@@ -31,7 +31,7 @@
   z-index: 1;
   padding: 11px 14px;
   text-align: left;
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   letter-spacing: 0.04em;
   color: var(--text-muted);
@@ -66,18 +66,24 @@
 .user-table th:first-child,
 .user-table td:first-child {
   width: 1%;
-  max-width: 150px;
+  max-width: 130px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
 }
 
+/* 用户管理表格列间距收紧：弹窗统一到 960 后，比原来的 1100 少 140px，
+   每格左右各收 4px（6 列共省约 48px）+ 首列 ID 再收 20px，整表不再挤成两行。
+   只作用于 .user-table，文件库 (.cloud-table) 保持原间距。 */
+.user-table th,
+.user-table td { padding-left: 10px; padding-right: 10px; }
+
 .user-table th:nth-child(2),
 .user-table td:nth-child(2) {
-  min-width: 100px;
+  min-width: 88px;
   font-weight: 500;
 }
 
@@ -95,7 +101,7 @@
 
 .user-table .user-created {
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
 }
 
@@ -119,7 +125,7 @@
 
 .user-table .btn-sm {
   padding: 5px 11px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   white-space: nowrap;
 }
 
@@ -135,7 +141,7 @@
   border-radius: 8px;
   background: transparent;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--fs-base);
   cursor: pointer;
   transition: background 0.15s, color 0.15s;
 }
@@ -158,7 +164,7 @@
   display: inline-block;
   padding: 2px 8px;
   border-radius: 4px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 500;
 }
 

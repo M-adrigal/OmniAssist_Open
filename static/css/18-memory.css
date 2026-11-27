@@ -35,14 +35,14 @@
 }
 
 .mem-row-title {
-  font-size: 13.5px;
+  font-size: var(--fs-base);
   font-weight: 600;
   color: var(--text-primary);
 }
 
 .mem-row-desc {
   margin-top: 3px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   line-height: 1.55;
   color: var(--text-muted);
 }
@@ -144,7 +144,7 @@
   display: block;
   width: 100%;
   padding: 7px 10px;
-  font-size: 13px;
+  font-size: var(--fs-base);
   text-align: left;
   color: var(--text-primary);
   background: none;
@@ -168,7 +168,7 @@
   justify-content: space-between;
   gap: 10px;
   margin-bottom: 8px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   color: var(--text-secondary);
 }
@@ -191,7 +191,7 @@
 }
 
 .mem-prop-text {
-  font-size: 13px;
+  font-size: var(--fs-base);
   line-height: 1.6;
   color: var(--text-primary);
   word-break: break-word;
@@ -201,7 +201,7 @@
   display: inline-block;
   margin-right: 6px;
   padding: 1px 6px;
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
   background: var(--surface-sunken);
   border-radius: 5px;
@@ -215,7 +215,7 @@
   gap: 10px;
   padding: 8px 0;
   border-bottom: 1px solid var(--line-soft);
-  font-size: 13px;
+  font-size: var(--fs-base);
 }
 
 .mem-ver:last-child {
@@ -229,7 +229,7 @@
   justify-content: space-between;
   gap: 10px;
   padding: 5px 0;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
 }
 
 .mem-diff-name {
@@ -285,7 +285,7 @@
 }
 
 .mem-view-title {
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--text-primary);
   margin-bottom: 3px;
@@ -302,7 +302,7 @@
    常驻可见（不做 hover 才出现 —— 那样用户根本发现不了可以点） */
 .mem-link-btn {
   padding: 0;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
   background: none;
   border: none;
@@ -330,7 +330,7 @@
 }
 
 .mem-view-text {
-  font-size: 13px;
+  font-size: var(--fs-base);
   line-height: 1.75;
   color: var(--text-secondary);
   white-space: pre-wrap;
@@ -344,7 +344,7 @@
 
 .mem-view-empty {
   padding: 18px 0 6px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
   text-align: center;
 }
@@ -367,14 +367,14 @@
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 5px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   color: var(--text-secondary);
 }
 
 /* 每段字数：只作参考，不抢视线 */
 .mem-count {
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
   font-weight: 400;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
@@ -387,7 +387,7 @@
   box-sizing: border-box;
   padding: 9px 11px;
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--fs-base);
   line-height: 1.6;
   color: var(--text-primary);
   background: var(--surface-dialog, var(--surface-sunken));
@@ -414,7 +414,7 @@
 /* 字数总计：超限变红，保存按钮同步禁用，绝不静默截断 */
 .mem-usage {
   margin: 2px 0 14px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -434,7 +434,7 @@
 
 .mem-tool-head {
   margin-bottom: 8px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   color: var(--text-secondary);
 }
@@ -451,7 +451,7 @@
 }
 
 .mem-hint {
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
   line-height: 1.5;
 }
@@ -461,7 +461,7 @@
   margin: 10px 0 0;
   padding: 9px 11px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
@@ -486,7 +486,7 @@
 .mem-io-box textarea[readonly] {
   color: var(--text-secondary);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
 }
 
 /* 底栏只在编辑模式出现：取消 + 保存，都靠右 */

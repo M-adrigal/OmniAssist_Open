@@ -36,6 +36,7 @@ SOURCE_LABELS = {
     "subagent": "子 Agent",
     "skill": "技能执行",
     "memory": "记忆整理",
+    "avatar": "形象生成",
 }
 
 _TABLE_DDL = """
@@ -358,6 +359,11 @@ def _range_clause(user_id: int = None, start: str = None, end: str = None,
     return where, params
 
 
+def _and_clause(where: str, clause: str) -> str:
+    """把一段条件追加到可能为空的 WHERE 后面（避免手拼出 `WHERE  AND`）。"""
+    return f"{where} AND {clause}" if where else f"WHERE {clause}"
+
+
 def summary_by_day(user_id: int, start: str, end: str, scope_all: bool = False) -> dict:
     """按天聚合（缺失的日期补 0，保证柱状图有完整的 N 根柱子）。"""
     where, params = _range_clause(user_id, start, end, scope_all)
@@ -520,6 +526,153 @@ def summary_by_day(user_id: int, start: str, end: str, scope_all: bool = False) 
             "sessions": sessions_count, "models": models}
 
 
+def summary_by_hour(user_id: int, day: str, scope_all: bool = False) -> dict:
+    """单日按小时聚合（00–23 全部补 0，柱状图要有完整的 24 根）。
+
+    口径与 summary_by_day 保持一致，另外给出「未命中」= prompt - cached：
+    cached 是 prompt 的子集，两者绝不能相加；推理 token 是 completion 的子集，
+    也只作为说明列，不进堆叠。成本仍只算精确轨。
+    """
+    where, params = _range_clause(user_id, day, day, scope_all)
+    rows = _conn().execute(
+        "SELECT substr(created_at, 12, 2) AS h, "
+        "SUM(prompt_tokens) p, SUM(completion_tokens) c, SUM(cached_tokens) ca, "
+        "SUM(reasoning_tokens) r, SUM(total_tokens) t, COUNT(*) n, "
+        "SUM(is_estimated) est, "
+        "SUM(CASE WHEN is_estimated = 0 THEN prompt_tokens ELSE 0 END) pe, "
+        "SUM(CASE WHEN is_estimated = 0 THEN cached_tokens ELSE 0 END) cae, "
+        "SUM(CASE WHEN is_estimated = 0 THEN MAX(prompt_tokens - cached_tokens, 0) ELSE 0 END) mae, "
+        "SUM(CASE WHEN is_estimated = 0 THEN total_tokens ELSE 0 END) te "
+        f"FROM token_usage {where} GROUP BY h ORDER BY h",
+        params,
+    ).fetchall()
+
+    cost_by_hour: dict[str, float] = {}
+    unpriced_tokens = 0
+    pmap = price_map()
+    cost_rows = _conn().execute(
+        "SELECT substr(created_at, 12, 2) AS h, model, provider_name, is_estimated, "
+        "SUM(prompt_tokens) p, SUM(completion_tokens) c, SUM(cached_tokens) ca, "
+        "SUM(total_tokens) t "
+        f"FROM token_usage {where} GROUP BY h, model, provider_name, is_estimated",
+        params,
+    ).fetchall()
+    for cr in cost_rows:
+        if int(cr["is_estimated"] or 0):
+            continue
+        prices = pmap.get(f"{cr['model'] or ''}||{cr['provider_name'] or ''}") \
+            or pmap.get(cr["model"] or "")
+        if prices is None:
+            unpriced_tokens += int(cr["t"] or 0)
+            continue
+        amt = cost_of(int(cr["p"] or 0), int(cr["c"] or 0), int(cr["ca"] or 0), prices)
+        if amt is None:
+            unpriced_tokens += int(cr["t"] or 0)
+            continue
+        cost_by_hour[cr["h"]] = cost_by_hour.get(cr["h"], 0.0) + amt
+
+    by_hour = {r["h"]: dict(r) for r in rows}
+    hours = []
+    for i in range(24):
+        key = f"{i:02d}"
+        r = by_hour.get(key)
+        p = int(r["p"] or 0) if r else 0
+        ca = min(int(r["ca"] or 0) if r else 0, p)
+        pe = int(r["pe"] or 0) if r else 0
+        cae = min(int(r["cae"] or 0) if r else 0, pe)
+        hours.append({
+            "hour": key,
+            "prompt_tokens": p,
+            "completion_tokens": int(r["c"] or 0) if r else 0,
+            "cached_tokens": ca,
+            # 未命中是输入的另一半，不是新增的一份 token
+            "uncached_tokens": p - ca,
+            "reasoning_tokens": int(r["r"] or 0) if r else 0,
+            "total_tokens": int(r["t"] or 0) if r else 0,
+            "calls": int(r["n"] or 0) if r else 0,
+            "estimated_calls": int(r["est"] or 0) if r else 0,
+            "prompt_exact": pe,
+            "cached_exact": cae,
+            "uncached_exact": max(pe - cae, int(r["mae"] or 0) if r else 0),
+            "cache_rate": cache_rate(cae, pe),
+            "total_exact": int(r["te"] or 0) if r else 0,
+            "cost": cost_by_hour.get(key, 0.0),
+        })
+
+    total_prompt_exact = sum(x["prompt_exact"] for x in hours)
+    total_cached_exact = sum(x["cached_exact"] for x in hours)
+    total = {
+        "prompt_tokens": sum(x["prompt_tokens"] for x in hours),
+        "completion_tokens": sum(x["completion_tokens"] for x in hours),
+        "cached_tokens": sum(x["cached_tokens"] for x in hours),
+        "uncached_tokens": sum(x["uncached_tokens"] for x in hours),
+        "reasoning_tokens": sum(x["reasoning_tokens"] for x in hours),
+        "total_tokens": sum(x["total_tokens"] for x in hours),
+        "calls": sum(x["calls"] for x in hours),
+        "estimated_calls": sum(x["estimated_calls"] for x in hours),
+        "prompt_exact": total_prompt_exact,
+        "cached_exact": total_cached_exact,
+        "uncached_exact": sum(x["uncached_exact"] for x in hours),
+        "cache_rate": cache_rate(total_cached_exact, total_prompt_exact),
+        "total_exact": sum(x["total_exact"] for x in hours),
+        "cost": round(sum(cost_by_hour.values()), 4),
+        "unpriced_tokens": unpriced_tokens,
+    }
+    return {"date": day, "hours": hours, "total": total}
+
+
+def summary_by_session(user_id: int, session_id: str,
+                       scope_all: bool = False) -> dict:
+    """单个会话的用量汇总（底部状态栏 chip 的数据源）。
+
+    与 `summary_by_day` 的 total 同口径：总数含估算行，缓存命中率只取精确行
+    （cached 是 prompt 的子集）。这里只按会话号过滤，不按时间截断——
+    状态栏回答的是「这个会话一共用了多少」，跟看板的近 N 天不是一回事。
+
+    普通用户必须带 user_id 过滤：会话号猜不到不等于有权限，
+    直接按 session_id 查会把别人的账漏给拿到 ID 的人。
+    """
+    sid = (session_id or "").strip()
+    empty = {
+        "prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0,
+        "reasoning_tokens": 0, "total_tokens": 0, "calls": 0,
+        "estimated_calls": 0, "prompt_exact": 0, "cached_exact": 0,
+        "cache_rate": None,
+    }
+    if not sid:
+        return empty
+    clauses = ["session_id = ?"]
+    params = [sid]
+    if not scope_all:
+        clauses.insert(0, "user_id = ?")
+        params.insert(0, int(user_id))
+    row = _conn().execute(
+        "SELECT SUM(prompt_tokens) p, SUM(completion_tokens) c, "
+        "SUM(cached_tokens) ca, SUM(reasoning_tokens) r, SUM(total_tokens) t, "
+        "COUNT(*) n, SUM(is_estimated) est, "
+        "SUM(CASE WHEN is_estimated = 0 THEN prompt_tokens ELSE 0 END) pe, "
+        "SUM(CASE WHEN is_estimated = 0 THEN cached_tokens ELSE 0 END) cae "
+        f"FROM token_usage WHERE {' AND '.join(clauses)}",
+        params,
+    ).fetchone()
+    if not row or not int(row["n"] or 0):
+        return empty
+    pe = int(row["pe"] or 0)
+    cae = int(row["cae"] or 0)
+    return {
+        "prompt_tokens": int(row["p"] or 0),
+        "completion_tokens": int(row["c"] or 0),
+        "cached_tokens": int(row["ca"] or 0),
+        "reasoning_tokens": int(row["r"] or 0),
+        "total_tokens": int(row["t"] or 0),
+        "calls": int(row["n"] or 0),
+        "estimated_calls": int(row["est"] or 0),
+        "prompt_exact": pe,
+        "cached_exact": cae,
+        "cache_rate": cache_rate(cae, pe),
+    }
+
+
 def list_session_usage(user_id: int, start: str, end: str, page: int = 1,
                        size: int = 20, scope_all: bool = False,
                        q: str = None) -> dict:
@@ -547,15 +700,27 @@ def list_session_usage(user_id: int, start: str, end: str, page: int = 1,
         where_u = (where_u + title_clause_u) if where_u else ("WHERE " + title_clause_u[5:])
         params_u = list(params_u) + [f"%{kw}%"]
 
+    # 无会话的调用（形象生成、记忆整理等）不能全挤成一行「（无会话）」：
+    # 那样账单只能说明「花了钱」，说明不了「花在什么功能上」。
+    # 合成键 `#用户:来源` 让每个功能各占一行；有会话的仍按会话号聚合。
+    # 前缀用 `#`：会话号是 uuid 十六进制，不会撞。
+    # 必须带 user_id：管理员切「全平台」时，两个用户的「形象生成」不能被并成一行
+    # （并了之后合计是两个人加起来的，点开却只能看到一个人的明细）。
+    _key = ("COALESCE(u.session_id, '#' || u.user_id || ':' || "
+            "COALESCE(u.source, 'chat'))")
+    _key_bare = ("COALESCE(session_id, '#' || user_id || ':' || "
+                 "COALESCE(source, 'chat'))")
+
     total_row = conn.execute(
-        f"SELECT COUNT(*) n FROM (SELECT session_id FROM token_usage {where} "
-        "GROUP BY session_id)",
+        f"SELECT COUNT(*) n FROM (SELECT {_key_bare} AS g FROM token_usage {where} "
+        "GROUP BY g)",
         params,
     ).fetchone()
     total = int(total_row["n"] or 0) if total_row else 0
 
     rows = conn.execute(
-        "SELECT u.session_id AS session_id, "
+        "SELECT " + _key + " AS grp, u.session_id AS session_id, "
+        "u.source AS only_source, u.user_id AS owner_id, "
         "MIN(u.created_at) AS first_at, MAX(u.created_at) AS last_at, "
         "SUM(u.prompt_tokens) AS p, SUM(u.completion_tokens) AS c, "
         "SUM(u.cached_tokens) AS ca, SUM(u.reasoning_tokens) AS r, "
@@ -565,11 +730,12 @@ def list_session_usage(user_id: int, start: str, end: str, page: int = 1,
         "MAX(u.model) AS model, "
         "(SELECT username FROM users WHERE users.id = u.user_id) AS username "
         f"FROM token_usage u {where_u} "
-        "GROUP BY u.session_id ORDER BY last_at DESC LIMIT ? OFFSET ?",
+        "GROUP BY grp ORDER BY last_at DESC LIMIT ? OFFSET ?",
         params_u + [size, (page - 1) * size],
     ).fetchall()
 
     items = []
+    keys = [r["grp"] for r in rows]
     session_ids = [r["session_id"] for r in rows if r["session_id"]]
     titles = {}
     if session_ids:
@@ -582,20 +748,21 @@ def list_session_usage(user_id: int, start: str, end: str, page: int = 1,
         except Exception:
             pass
 
-    # 每行的来源拆分（一次查询，避免 N+1）
+    # 每行的来源拆分（一次查询，避免 N+1）。按合成键过滤，不能用 IN (NULL)——
+    # `x IN (NULL)` 恒为 NULL，无会话那几行会静默拿不到来源。
+    qmarks = ",".join("?" for _ in keys)
     src_map = {}
-    if session_ids:
-        qmarks = ",".join("?" for _ in session_ids)
+    if keys:
         try:
             for r in conn.execute(
-                "SELECT session_id, source, COUNT(*) n, SUM(total_tokens) t, "
+                "SELECT " + _key_bare + " AS g, source, COUNT(*) n, SUM(total_tokens) t, "
                 "SUM(CASE WHEN is_estimated = 0 THEN prompt_tokens ELSE 0 END) pe, "
                 "SUM(CASE WHEN is_estimated = 0 THEN cached_tokens ELSE 0 END) cae "
-                f"FROM token_usage WHERE session_id IN ({qmarks}) "
-                "GROUP BY session_id, source",
-                session_ids,
+                f"FROM token_usage {_and_clause(where, f'{_key_bare} IN ({qmarks})')} "
+                "GROUP BY g, source",
+                list(params) + keys,
             ).fetchall():
-                src_map.setdefault(r["session_id"], []).append({
+                src_map.setdefault(r["g"], []).append({
                     "source": r["source"],
                     "label": SOURCE_LABELS.get(r["source"], r["source"]),
                     "calls": int(r["n"] or 0),
@@ -608,16 +775,16 @@ def list_session_usage(user_id: int, start: str, end: str, page: int = 1,
 
     # 每个会话用过哪些模型（会话内切换过模型时会有多条，按消耗降序）
     model_map = {}
-    if session_ids:
-        qmarks = ",".join("?" for _ in session_ids)
+    if keys:
         try:
             for r in conn.execute(
-                "SELECT session_id, model, provider_name, entry_owner, COUNT(*) n, SUM(total_tokens) t "
-                f"FROM token_usage WHERE session_id IN ({qmarks}) "
-                "GROUP BY session_id, model, provider_name, entry_owner ORDER BY t DESC",
-                session_ids,
+                "SELECT " + _key_bare + " AS g, model, provider_name, entry_owner, "
+                "COUNT(*) n, SUM(total_tokens) t "
+                f"FROM token_usage {_and_clause(where, f'{_key_bare} IN ({qmarks})')} "
+                "GROUP BY g, model, provider_name, entry_owner ORDER BY t DESC",
+                list(params) + keys,
             ).fetchall():
-                model_map.setdefault(r["session_id"], []).append({
+                model_map.setdefault(r["g"], []).append({
                     "model": r["model"] or "（未知）",
                     "provider_name": r["provider_name"] or "",
                     # platform = 走平台凭据（算平台成本）；user = 用户自带 Key（自付）
@@ -630,12 +797,22 @@ def list_session_usage(user_id: int, start: str, end: str, page: int = 1,
 
     for r in rows:
         sid = r["session_id"]
-        srcs = sorted(src_map.get(sid, []), key=lambda x: -x["total_tokens"])
+        grp = r["grp"]
+        # 无会话行把来源带出去：前端据此请求 /orphan/<source> 的明细，
+        # 也据此把标题从「（无会话）」换成「形象生成」这类能看懂的名字。
+        orphan_src = (r["only_source"] or "chat") if not sid else None
+        srcs = sorted(src_map.get(grp, []), key=lambda x: -x["total_tokens"])
         prompt_exact = int(r["pe"] or 0)
         cached_exact = int(r["cae"] or 0)
         items.append({
             "session_id": sid,
-            "title": titles.get(sid) or ("（已删除的会话）" if sid else "（无会话）"),
+            "source": orphan_src,
+            "orphan": not sid,
+            # 无会话行要能指名道姓地查明细（管理员全平台视图下有多个人的同名功能行）。
+            # 会话行不需要：会话号本身就是唯一的。
+            "owner_id": None if sid else int(r["owner_id"] or 0),
+            "title": (titles.get(sid) or "（已删除的会话）") if sid
+                     else SOURCE_LABELS.get(orphan_src, orphan_src),
             "first_at": r["first_at"],
             "last_at": r["last_at"],
             "prompt_tokens": int(r["p"] or 0),
@@ -649,7 +826,7 @@ def list_session_usage(user_id: int, start: str, end: str, page: int = 1,
             "cached_exact": cached_exact,
             "cache_rate": cache_rate(cached_exact, prompt_exact),
             "model": r["model"] or "",
-            "models": model_map.get(sid, []),
+            "models": model_map.get(grp, []),
             "owner": r["username"] or "",
             "sources": srcs,
         })
@@ -751,16 +928,28 @@ def model_label_map() -> dict:
     return out
 
 
-def session_detail(user_id: int, session_id: str, limit: int = 500,
-                   scope_all: bool = False) -> list:
-    """单个会话的逐次调用明细（点开行看细节）。"""
-    clauses = ["session_id = ?"]
-    params = [session_id]
+def session_detail(user_id: int, session_id: str = None, limit: int = 500,
+                   scope_all: bool = False, source: str = None) -> list:
+    """单个会话的逐次调用明细（点开行看细节）。
+
+    session_id 为空表示「不属于任何会话」的调用（形象生成、记忆整理）：
+    此时按 source 过滤。不传 source 会把所有无会话调用混在一起返回，
+    只有排查时才这么用；账面上必须带上来源，否则又回到「不知道花在什么上」。
+    """
+    clauses, params = [], []
+    if session_id:
+        clauses.append("session_id = ?")
+        params.append(session_id)
+    else:
+        clauses.append("session_id IS NULL")
+        if source:
+            clauses.append("source = ?")
+            params.append(source)
     if not scope_all:
         clauses.insert(0, "user_id = ?")
         params.insert(0, int(user_id))
     sql = (
-        "SELECT id, source, model, provider_name, entry_owner, prompt_tokens, "
+        "SELECT id, session_id, source, model, provider_name, entry_owner, prompt_tokens, "
         "completion_tokens, cached_tokens, "
         "reasoning_tokens, total_tokens, is_estimated, duration_ms, created_at "
         f"FROM token_usage WHERE {' AND '.join(clauses)} "
