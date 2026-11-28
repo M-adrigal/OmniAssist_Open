@@ -100,8 +100,9 @@ def _purge_expired_captchas() -> None:
 def _gen_captcha_image(code: str) -> str:
     """用 Pillow 生成带噪点和干扰线的验证码图片，返回 data:image/png;base64 字符串。
 
-    设计参考市面通用图形验证码：浅色背景 + 随机彩色字符（旋转/位移/大小随机）+
-    多条干扰线 + 密集噪点 + 轻微波浪扭曲。
+    底色跟着登录卡片走：卡片输入框是 #191b24，这里出同族的深蓝黑，
+    字符用提亮过的冷色（淡蓝/淡青/淡紫…），干扰线和噪点压在底色附近。
+    这样它看起来是卡片上的一小块显示窗，而不是贴上去的白纸。
     在「可被人类轻松识别」与「增加 OCR 难度」之间取平衡。Pillow 缺失时退化为纯文字 code 返回。
     """
     try:
@@ -114,22 +115,24 @@ def _gen_captcha_image(code: str) -> str:
     import random
 
     width, height = 150, 52
-    bg_r = random.randint(240, 250)
-    bg_g = random.randint(243, 252)
-    bg_b = random.randint(248, 255)
-    img = Image.new("RGB", (width, height), (bg_r, bg_g, bg_b))
+    # 底：跟卡片输入框同族，每次轻微抖动，不至于每张都像同一块色板
+    img = Image.new(
+        "RGB",
+        (width, height),
+        (random.randint(17, 23), random.randint(19, 27), random.randint(27, 38)),
+    )
     draw = ImageDraw.Draw(img)
 
-    # 干扰线（更多、颜色更深）
+    # 干扰线：贴着底色走（40~72），只提供一点纹理，不能在深底上抢字符
     for _ in range(random.randint(6, 9)):
         x1 = random.randint(0, width)
         y1 = random.randint(0, height)
         x2 = random.randint(0, width)
         y2 = random.randint(0, height)
-        c = random.randint(100, 190)
+        c = random.randint(38, 72)
         draw.line(
             [(x1, y1), (x2, y2)],
-            fill=(c, c + random.randint(-20, 20), c + random.randint(-10, 30)),
+            fill=(c, c + random.randint(0, 10), c + random.randint(12, 30)),
             width=random.randint(1, 2),
         )
 
@@ -148,7 +151,22 @@ def _gen_captcha_image(code: str) -> str:
             continue
     font_base = ImageFont.load_default() if _font_path is None else ImageFont.truetype(_font_path, 28)
 
-    char_w = width // len(code) + 2
+    # 字符色：深底上必须够亮。整体收在同一冷色系里（蓝→青→紫→近白），
+    # 一张图里四五个字母各是一种颜色会像霓虹灯招牌，跟这片暗场不合。
+    # 暖色只在少数情况下出现，给一点变化，不至于每张都同一个调。
+    palette = (
+        (162, 214, 255),
+        (168, 240, 246),
+        (208, 194, 255),
+        (236, 242, 255),
+        (214, 205, 255),
+    )
+    warm = (255, 216, 180)
+
+    # 字符等分时给两侧留边：150 // 4 + 2 = 39，四格共 156，最后一个字母
+    # 会被右边缘切掉一截（实测 "m" 少了半边）。留 12px 内边距后再等分。
+    pad = 6
+    char_w = (width - pad * 2) // len(code)
     for i, ch in enumerate(code):
         # 每个字符随机字号 / 颜色 / Y 偏移
         font_size = random.randint(24, 32)
@@ -156,11 +174,8 @@ def _gen_captcha_image(code: str) -> str:
             font = ImageFont.truetype(_font_path, font_size) if _font_path else font_base
         except Exception:
             font = font_base
-        color = (
-            random.randint(20, 100),
-            random.randint(20, 110),
-            random.randint(100, 210),
-        )
+        base_c = warm if random.random() < 0.18 else random.choice(palette)
+        color = tuple(max(0, min(255, c + random.randint(-16, 16))) for c in base_c)
         layer_h = height + 8
         layer = Image.new("RGBA", (char_w + 12, layer_h), (0, 0, 0, 0))
         ld = ImageDraw.Draw(layer)
@@ -169,16 +184,22 @@ def _gen_captcha_image(code: str) -> str:
         ld.text((x_off, y_off), ch, font=font, fill=color)
         angle = random.uniform(-28, 28)
         layer = layer.rotate(angle, resample=Image.BICUBIC, center=(layer.width // 2, layer.height // 2))
-        paste_x = i * char_w + random.randint(-3, 3)
+        paste_x = pad + i * char_w + random.randint(-3, 3)
         paste_y = random.randint(-4, 4)
         img.paste(layer, (paste_x, paste_y), layer)
 
-    # 噪点（更密集）
-    for _ in range(random.randint(120, 180)):
+    # 噪点：暗底上不能撒白点，否则每个点都像笔画的一部分。
+    # 主体用略高于底色的灰蓝（45~100），再补十几颗微弱亮点当「星辰」，只做氛围。
+    for _ in range(random.randint(110, 160)):
         x = random.randint(0, width - 1)
         y = random.randint(0, height - 1)
-        v = random.randint(160, 230)
-        draw.point((x, y), fill=(v, v + random.randint(-15, 15), v + random.randint(-5, 20)))
+        v = random.randint(45, 100)
+        draw.point((x, y), fill=(v, v + random.randint(-8, 10), v + random.randint(6, 26)))
+    for _ in range(random.randint(8, 14)):
+        x = random.randint(0, width - 1)
+        y = random.randint(0, height - 1)
+        v = random.randint(120, 175)
+        draw.point((x, y), fill=(v, v + random.randint(0, 8), min(255, v + random.randint(10, 24))))
 
     # 轻微模糊让边缘更自然
     img = img.filter(ImageFilter.SMOOTH_MORE)

@@ -13,6 +13,19 @@
       --text-muted: #9a9ab0;
       --accent: #1976d2;
       --accent-hover: #1565c0;
+      /* 实心主按钮：浅色墨蓝黑、深色月光白，跟站内 .btn-primary 同一套 */
+      --cta-bg: #16233c;
+      --cta-bg-hover: #22334f;
+      --cta-fg: #f7fbff;
+      --cta-glow: rgba(16, 30, 56, 0.24);
+      /* 聚焦光圈 / 悬停反馈：品牌淡蓝。只有实心按钮走 --cta-* 的黑白那套，
+         其余「这里被选中了」的提示仍用蓝——灰环在浅底上几乎看不出，
+         而且它跟链接、选中态的颜色对不上，会显得界面分裂。 */
+      --ring: rgba(25, 118, 210, 0.14);
+      --ring-strong: rgba(25, 118, 210, 0.55);
+      --tint: rgba(25, 118, 210, 0.08);
+      --edge-soft: color-mix(in srgb, var(--accent) 40%, var(--border));
+      --edge: var(--accent);
       --danger: #ef5350;
       --border: #e0e0e8;
       --transition: 0.2s ease;
@@ -28,24 +41,8 @@
       /* 等宽：验证码、技术文本 */
       --font-mono: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, Consolas, "Courier New", monospace;
 
-      /* 照片加载前的兜底底色，避免先闪一帧纯白 */
-      --scene-fallback: #dfe7f2;
-
-      /* 背景：一张真实拍摄的离焦散景照片，不再用 CSS 拼几何图层。
-         时段只叠一层极轻的色调，不影响画面结构与元素丰富度。 */
-      /* 天光渐变而不是照片：散景照片本身是一堆彩色光斑，
-         不管叠多少层调色，模糊后都是「紫的和蓝的混成一片浑色」。
-         渐变没有纹理，天气层（雨丝）才是画面上唯一锐利的东西——
-         这就是「清澈」的来源。
-         两团柔光给一点方向感，否则纯线性渐变像 PPT 背景。 */
-      --scene-photo:
-        radial-gradient(88% 68% at 20% 8%, rgba(255, 255, 255, 0.62), transparent 62%),
-        radial-gradient(72% 62% at 84% 92%, rgba(190, 219, 249, 0.52), transparent 66%),
-        linear-gradient(158deg, #9ec3e9 0%, #cfe3f6 44%, #f4faff 100%);
-      /* 照片上的一层薄白：把背景提到"高调"，白卡片才浮得住 */
-      --scene-veil: linear-gradient(rgba(248, 250, 255, 0.06), rgba(248, 250, 255, 0.06));
-      --scene-tint: transparent;
-      --scene-vignette: radial-gradient(140% 104% at 50% 44%, transparent 52%, rgba(18, 28, 56, 0.10) 100%);
+      /* 背景照片/视频那一整套变量已经跟着 .scene 一起删了：
+         登录页现在只有一种底——#backdrop 里的旋转银河。 */
 
       /* 玻璃面板：单栏卡片，一层薄玻璃。
          底色 alpha 压到 0.52~0.62——再白就成了实心板，背后那片天和云就白搭了；
@@ -72,23 +69,23 @@
       --meta-halo: rgba(255, 255, 255, 0.72);
     }
 
-    .dark {
+    :is(.dark, .scene-dark) {
       --bg-primary: #101018;
       --text-primary: #e8e8f0;
       --text-secondary: #a8a8bb;
       --text-muted: #6f6f85;
       --accent: #3b82f6;
       --accent-hover: #2f74e0;
+      --cta-bg: #e6f0ff;
+      --cta-bg-hover: #ffffff;
+      --cta-fg: #0a1220;
+      --cta-glow: rgba(198, 224, 255, 0.20);
+      --ring: rgba(59, 130, 246, 0.22);
+      --ring-strong: rgba(120, 170, 255, 0.55);
+      --tint: rgba(59, 130, 246, 0.14);
+      --edge-soft: color-mix(in srgb, var(--accent) 40%, var(--border));
+      --edge: var(--accent);
       --border: #2a2a36;
-      --scene-fallback: #06070d;
-
-      --scene-photo:
-        radial-gradient(88% 68% at 20% 8%, rgba(120, 155, 215, 0.30), transparent 62%),
-        radial-gradient(72% 62% at 84% 92%, rgba(40, 70, 125, 0.35), transparent 66%),
-        linear-gradient(158deg, #0a1428 0%, #10203a 50%, #16273f 100%);
-      --scene-veil: none;
-      --scene-vignette: radial-gradient(140% 104% at 50% 44%, transparent 38%, rgba(0, 0, 0, 0.46) 100%);
-
       --panel-edge: rgba(255, 255, 255, 0.10);
       --panel-shadow: 0 30px 80px rgba(0, 0, 0, 0.62), 0 2px 8px rgba(0, 0, 0, 0.40);
       /* 深色下底色不能再透太多：黑底上 alpha 一降，夜景里的灯点会透过卡片
@@ -115,7 +112,9 @@
 
     body {
       font-family: var(--font-sans);
-      background: var(--scene-fallback);
+      /* 背景恒定暗场：银河就画在 #backdrop 上，这里只是它的底色，
+         视频/照片落后时也不会闪一帧白 */
+      background: #070b12;
       color: var(--text-primary);
       min-height: 100vh;
       display: flex;
@@ -133,131 +132,18 @@
     input, button, select, textarea { font-family: inherit; }
 
     /* ============================================================
-       背景：一张照片 + 两层调节（时段色调、暗角）
-       摄影产生的景深与镜面反光，是手写渐变做不出来的东西
+       背景：一片常驻旋转的银河（login-intro.js 画在 #backdrop 上）
+       原来那套「照片/视频 + 云 + 星 + 降水」整层删掉了：
+       天气一变亮，银河就得跟着切成白底，那道白闪比任何天气都突兀。
+       现在背景恒定是暗场，左上角只留文字告诉你外面什么天气。
        ============================================================ */
-    .scene {
+    .backdrop {
       position: fixed;
       inset: 0;
       z-index: 0;
       overflow: hidden;
       pointer-events: none;
-    }
-
-    .scene-photo {
-      position: absolute;
-      /* 比要模糊的半径多留一圈：模糊会把边缘向内收，inset 太小会露出底色 */
-      inset: -6%;
-      background-image: var(--scene-veil), var(--scene-photo);
-      background-size: cover;
-      background-position: center;
-      background-repeat: no-repeat;
-      /* 场景乘数。brightness/saturate/contrast 都可插值，
-         所以换天象时是平滑过渡，不是硬切。压暗走这里而不是叠黑块：
-         黑块会把暗部一起提亮，局部对比被压平，看着就是「蒙了层纱」。 */
-      filter: brightness(var(--scene-bri, 1))
-              saturate(var(--scene-sat, 1))
-              contrast(var(--scene-con, 1));
-      transition: filter 1.1s ease;
-    }
-
-    /* 底景视频：叠在渐变之上，解码出第一帧才淡入。
-       渐变那层保留不删——视频还没到、素材缺失、系统开了「减少动态效果」、
-       或者用户开了省流量，看到的是渐变而不是一块空白。 */
-    .scene-video {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
-      opacity: 0;
-      transition: opacity 1.6s ease, filter 1.1s ease;
-      filter: brightness(var(--scene-bri, 1))
-              saturate(var(--scene-sat, 1))
-              contrast(var(--scene-con, 1));
-    }
-    .scene-video.is-ready { opacity: 1; }
-
-    /* 时段与天气的色罩：四层独立纯色，只过渡 opacity。
-       渐变之间无法插值（换过去是硬切），纯色的透明度可以——
-       这是「天气变化时背景平缓过渡」能成立的前提。
-       强度全部由 weather-bg.js 写进 --scene-warm/cool/dim/gray。 */
-    .scene-layer {
-      position: absolute;
-      inset: 0;
-      opacity: 0;
-      transition: opacity 1.4s ease;
-      will-change: opacity;
-    }
-    /* 颜色只负责「光是什么色」，不负责「亮不亮」——亮度交给底图滤镜。
-       灰层原来是 #8e9bb3（偏紫），叠上来会把画面拉向紫灰，看着脏；
-       换成更中性的冷灰后，同样的强度读起来是「空气」而不是「污渍」。 */
-    .scene-warm { background: #ffb46e; opacity: var(--scene-warm, 0); }
-    .scene-cool { background: #14306b; opacity: var(--scene-cool, 0); }
-    .scene-gray { background: #9aa8bc; opacity: var(--scene-gray, 0); }
-    .scene-dim  { background: #05070f; opacity: var(--scene-dim, 0); }
-
-    /* 云的阴影：几团很大的柔和云块，只在夜间叠加。
-       白天照片里本来就有云，再叠一层只会脏；夜里没有细节，
-       要靠它把「多云」和「无云」区分开——否则两个夜天一样。
-       用偏亮的灰蓝而不是纯黑：暗天上一块更暗的东西只会像污渍，
-       云是「被城市灯光照亮的低层水汽」，比夜空略亮、更灰。 */
-    .scene-clouds {
-      position: absolute;
-      inset: -8%;
-      opacity: var(--scene-clouds, 0);
-      transition: opacity 1.8s ease;
-      background:
-        radial-gradient(42% 26% at 9% 12%, rgba(150, 165, 196, 0.62), transparent 72%),
-        radial-gradient(34% 24% at 82% 6%, rgba(140, 156, 188, 0.55), transparent 74%),
-        radial-gradient(26% 34% at 95% 58%, rgba(146, 160, 192, 0.48), transparent 76%),
-        radial-gradient(30% 22% at 16% 88%, rgba(138, 152, 184, 0.50), transparent 74%),
-        radial-gradient(38% 20% at 72% 95%, rgba(144, 158, 190, 0.45), transparent 74%);
-    }
-
-    /* 星光：点位由 JS 按云量生成，云越多点越少。
-       放在压暗层之上，否则夜里星星会被一起压没。
-       透明度用独立变量：密度只控制点数，不能同时把整层调淡。 */
-    .scene-stars {
-      position: absolute;
-      inset: 0;
-      opacity: var(--scene-star-opacity, 0);
-      transition: opacity 1.6s ease;
-      background-repeat: no-repeat;
-    }
-
-    /* 降水层：雨丝与雪花，由 weather-fx.js 逐帧画在 canvas 上。
-       透明度由 JS 按天象浓度写，过渡放在 CSS——
-       「从无雨到小雨」应当是淡入，不是突然多出一片雨。
-       放在星光之上：雨落在镜头前，星星在镜头后。 */
-    .scene-precip {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      opacity: 0;
-      transition: opacity 1.2s ease;
-    }
-
-    /* 云影缓慢平移。静止的云团看着像贴图，动起来才有「天在变」的意思。
-       140 秒走完半程：比这快会让人分心，比这慢看不出在动。 */
-    @keyframes sceneCloudDrift {
-      from { transform: translate3d(-2.4%, 1.0%, 0); }
-      to   { transform: translate3d(2.4%, -1.0%, 0); }
-    }
-    .scene-clouds { animation: sceneCloudDrift 140s ease-in-out infinite alternate; }
-
-    /* 系统开了「减少动态效果」就不动：登录页的装饰不值得让晕动症用户难受。 */
-    @media (prefers-reduced-motion: reduce) {
-      .scene-clouds { animation: none; }
-      .scene-precip { transition: none; }
-    }
-
-    /* 暗角：把视线收回中间的面板 */
-    .scene-vignette {
-      position: absolute;
-      inset: 0;
-      background: var(--scene-vignette);
+      background: #070b12;
     }
 
     /* 时段色不再由 body 上的 time-* 类决定：改为天气接口返回的 is_day
@@ -286,6 +172,10 @@
       transition: opacity 0.55s ease;
     }
     .scene-meta.is-on { opacity: 1; }
+    /* 要走的时候左上角让给 logo：那枚 logo 要落在侧栏的位置上，
+       天气文字还亮着就会看到两者叠在一起（logo 28px，正好压在「北京」上） */
+    /* 让位给 logo 要多留一拍：0.18s 是「啪一下没了」，0.32s 才是「让开」 */
+    body.is-leaving .scene-meta { opacity: 0; transition: opacity 0.32s ease; }
 
     .scene-meta .m-row {
       display: flex;
@@ -392,6 +282,29 @@
       margin-right: calc(5.7vw - 24px);
     }
 
+    /* 登录成功：卡片收回品牌位那枚 logo，logo 再飞向左上角。
+       卡片收缩用和入场展开同一条曲线反过来放，来回是同一件事的两个方向。 */
+    .login-container.is-exiting {
+      opacity: 0;
+      transform: scale(0.05);
+      /* 收得比原来慢一点（0.3→0.42s）：飞行是 1.2s 的匀速段，
+         收得太快会在两段之间读出一个「顿」——0.42s 刚好让起飞接在
+         收缩的后半段上，整段是一条连续的加速。 */
+      transition: opacity 0.42s ease, transform 0.42s cubic-bezier(.4, 0, .2, 1);
+    }
+    /* 飞行体：卡片 logo 的克隆，独立于卡片，所以卡片能收走它还能继续飞 */
+    .exit-logo {
+      position: fixed;
+      z-index: 9500;
+      pointer-events: none;
+      color: var(--text-primary);
+      /* 这里刻意不给 will-change：一旦提层，浏览器会先按初始尺寸把这个 SVG
+         栅格化，之后一路缩到 28px 全靠位图采样，细描边就会摊成灰边。
+         不提层则每帧按当前矩阵重新画矢量，缩到多小都是利落的线。
+         代价是每帧重绘一个 40px 的小盒子，实测不影响帧率。 */
+    }
+    .exit-logo svg { display: block; width: 100%; height: 100%; }
+
     /* ---------- 品牌：卡片左上角 ---------- */
     .show-brand {
       display: flex;
@@ -404,23 +317,25 @@
     }
     /* 标志：全向环（Omni）+ 中心核心。缺口留在右下，对应"向外交付"。
        不用字母缩写方块——那是占位做法，缩到 28px 就成了两个糊字。 */
+    /* 标记改成线条版：方框本身就是形状，不再垫一块渐变底。
+       颜色跟着文字走（深色下白线、浅色下墨线），不需要两套图。 */
     .show-logo {
       width: 42px;
       height: 42px;
-      border-radius: 12px;
       display: flex;
       align-items: center;
       justify-content: center;
-      box-shadow: 0 6px 18px rgba(59, 130, 246, 0.34), 0 1px 2px rgba(16, 26, 54, 0.10);
+      color: var(--text-primary);
       flex-shrink: 0;
     }
     .show-logo svg {
       width: 42px;
       height: 42px;
       display: block;
-      border-radius: 12px;
     }
-    /* 字标：Omni / Assist 分段着色，后半截用品牌蓝，一眼看出是两个词 */
+    /* 字标：原来 Assist 用品牌蓝分段着色，用来"一眼看出是两个词"。
+       标记改成黑白线条之后，这个蓝成了整屏唯一一块彩色，跟左边的白线 logo
+       抢注意力；驼峰本身已经分得出两个词，所以两段同色 */
     .show-brand-name {
       font-family: var(--font-brand);
       font-size: 17.5px;
@@ -429,6 +344,8 @@
       letter-spacing: -0.3px;
       line-height: 1.25;
     }
+    /* 字标后半段（Assist）保留品牌蓝：黑白只用在图标线条和实心按钮上，
+       字标全白就只剩一片墨块，"Omni" 和 "Assist" 的断句也没了 */
     .show-brand-name .bn-mark { color: var(--accent); }
     .show-brand-tag {
       font-size: 11.5px;
@@ -489,16 +406,43 @@
       outline: none;
       transition: border-color var(--transition), box-shadow var(--transition), background var(--transition);
     }
-    .dark .form-group input { border-color: #2f3140; background: #191b24; }
+    :is(.dark, .scene-dark) .form-group input { border-color: #2f3140; background: #191b24; }
 
-    .form-group input:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+    /* 浏览器自动填充：Chrome/Safari 会强行刷一层自己的底色并替换文字色，
+       深色卡片上就是两块白板。背景改不了（不是 CSS 背景），只能拿一层
+       inset 阴影盖住它；文字色靠 -webkit-text-fill-color 拉回来。
+       阴影里必须连着 focus 的蓝圈一起写，否则填充态聚焦时圈会消失。 */
+    .form-group input:-webkit-autofill,
+    .form-group input:-webkit-autofill:hover,
+    .form-group input:-webkit-autofill:active {
+      -webkit-box-shadow: 0 0 0 1000px #f4f6fa inset;
+      -webkit-text-fill-color: var(--text-primary);
+      caret-color: var(--text-primary);
+      transition: background-color 9999s ease-out 0s;
+    }
+    .form-group input:-webkit-autofill:focus {
+      -webkit-box-shadow: 0 0 0 1000px var(--bg-primary) inset, 0 0 0 3px var(--ring);
+      -webkit-text-fill-color: var(--text-primary);
+      caret-color: var(--text-primary);
+      transition: background-color 9999s ease-out 0s;
+    }
+    :is(.dark, .scene-dark) .form-group input:-webkit-autofill,
+    :is(.dark, .scene-dark) .form-group input:-webkit-autofill:hover,
+    :is(.dark, .scene-dark) .form-group input:-webkit-autofill:active {
+      -webkit-box-shadow: 0 0 0 1000px #191b24 inset;
+    }
+    :is(.dark, .scene-dark) .form-group input:-webkit-autofill:focus {
+      -webkit-box-shadow: 0 0 0 1000px var(--bg-primary) inset, 0 0 0 3px var(--ring);
+    }
+
+    .form-group input:hover { border-color: var(--edge-soft); }
 
     .form-group input:focus {
-      border-color: var(--accent);
+      border-color: var(--edge);
       background: var(--bg-primary);
-      box-shadow: 0 0 0 3px rgba(25, 118, 210, 0.14);
+      box-shadow: 0 0 0 3px var(--ring);
     }
-    .dark .form-group input:focus { box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.22); }
+    :is(.dark, .scene-dark) .form-group input:focus { box-shadow: 0 0 0 3px var(--ring); }
 
     /* 图形验证码：输入框 / 图片 / 刷新合成一个字段。
        图片是整块里唯一的高亮白面，所以不能顶边——顶边就成了一道白条。
@@ -512,19 +456,19 @@
       background: #f4f6fa;
       transition: border-color var(--transition), box-shadow var(--transition), background var(--transition);
     }
-    .dark .captcha-field { border-color: #2f3140; background: #191b24; }
+    :is(.dark, .scene-dark) .captcha-field { border-color: #2f3140; background: #191b24; }
 
-    .captcha-field:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+    .captcha-field:hover { border-color: var(--edge-soft); }
 
     /* 焦点落在整块上：光标在验证码输入框里时，图片和刷新按钮一起被点亮 */
     .captcha-field:focus-within {
-      border-color: var(--accent);
+      border-color: var(--edge);
       background: var(--bg-primary);
-      box-shadow: 0 0 0 3px rgba(25, 118, 210, 0.14);
+      box-shadow: 0 0 0 3px var(--ring);
     }
-    .dark .captcha-field:focus-within {
+    :is(.dark, .scene-dark) .captcha-field:focus-within {
       background: #12141c;
-      box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.22);
+      box-shadow: 0 0 0 3px var(--ring);
     }
 
     .captcha-field input {
@@ -567,20 +511,24 @@
       box-shadow: 0 0 0 1px rgba(16, 34, 68, 0.10), 0 1px 2px rgba(16, 34, 68, 0.08);
       cursor: pointer;
       user-select: none;
-      transition: box-shadow var(--transition);
+      transition: box-shadow var(--transition), background var(--transition);
     }
-    .dark .captcha-img { box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), 0 2px 8px rgba(0, 0, 0, 0.45); }
-    .captcha-img:hover { box-shadow: 0 0 0 1px rgba(25, 118, 210, 0.55), 0 1px 3px rgba(16, 34, 68, 0.10); }
-    .dark .captcha-img:hover { box-shadow: 0 0 0 1px rgba(120, 170, 255, 0.55), 0 2px 8px rgba(0, 0, 0, 0.45); }
+    /* 暗场：后端出的图本身就是深底（跟输入框同族），这里只留一道比底色亮半档的
+       描边界定范围。用纯白 12% 的 ring 会勾出一条明显的白框，看着像另一张卡片。 */
+    :is(.dark, .scene-dark) .captcha-img {
+      background: #161922;
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.07), inset 0 0 0 1px rgba(255, 255, 255, 0.02);
+    }
+    .captcha-img:hover { box-shadow: 0 0 0 1px var(--ring-strong), 0 1px 3px rgba(16, 34, 68, 0.10); }
+    :is(.dark, .scene-dark) .captcha-img:hover {
+      box-shadow: 0 0 0 1px var(--ring-strong), inset 0 0 0 1px rgba(255, 255, 255, 0.02);
+    }
 
-    /* 深色下把白面压到 90%、略降饱和：黑底上一块纯白 + 彩色字母是全页最亮的东西，
-       压一档之后它退到"可读的部件"，不再是贴上去的贴纸 */
     .captcha-img img {
       height: 34px;
       width: auto;
       display: block;
     }
-    .dark .captcha-img img { filter: brightness(0.9) saturate(0.8); }
 
     /* 后端没给图、只给字符时的兜底 */
     .captcha-img .captcha-text {
@@ -617,8 +565,8 @@
       cursor: pointer;
       transition: color var(--transition), background var(--transition);
     }
-    .captcha-btn:hover { color: var(--accent); background: rgba(25, 118, 210, 0.08); }
-    .dark .captcha-btn:hover { background: rgba(59, 130, 246, 0.14); }
+    .captcha-btn:hover { color: var(--accent); background: var(--tint); }
+    :is(.dark, .scene-dark) .captcha-btn:hover { background: var(--tint); }
     .captcha-btn svg { width: 15px; height: 15px; }
 
     /* 点刷新时图标转一圈，让"换了一张"这件事有反馈 */
@@ -647,8 +595,8 @@
       cursor: pointer;
       transition: color var(--transition), background var(--transition);
     }
-    .pw-toggle:hover { color: var(--accent); background: rgba(25, 118, 210, 0.08); }
-    .dark .pw-toggle:hover { background: rgba(59, 130, 246, 0.14); }
+    .pw-toggle:hover { color: var(--accent); background: var(--tint); }
+    :is(.dark, .scene-dark) .pw-toggle:hover { background: var(--tint); }
     .pw-toggle svg { width: 16px; height: 16px; }
     .pw-toggle .ico-eyeoff { display: none; }
     .pw-toggle.showing .ico-eye { display: none; }
@@ -661,9 +609,9 @@
       border-color: var(--danger);
       box-shadow: 0 0 0 3px rgba(211, 47, 47, 0.12);
     }
-    .dark .form-group input.invalid,
-    .dark .captcha-field.invalid,
-    .dark .captcha-field.invalid:focus-within {
+    :is(.dark, .scene-dark) .form-group input.invalid,
+    :is(.dark, .scene-dark) .captcha-field.invalid,
+    :is(.dark, .scene-dark) .captcha-field.invalid:focus-within {
       box-shadow: 0 0 0 3px rgba(248, 113, 113, 0.20);
     }
 
@@ -674,17 +622,16 @@
       font-size: 15px;
       font-weight: 600;
       letter-spacing: 3px;
-      color: #fff;
-      background: var(--accent);
+      color: var(--cta-fg);
+      background: var(--cta-bg);
       border: none;
       border-radius: 10px;
       cursor: pointer;
       transition: background var(--transition), transform var(--transition), box-shadow var(--transition);
-      box-shadow: 0 4px 14px rgba(25, 118, 210, 0.28);
+      box-shadow: 0 4px 14px var(--cta-glow);
     }
-    .dark .btn-login { box-shadow: 0 4px 14px rgba(59, 130, 246, 0.30); }
 
-    .btn-login:hover { background: var(--accent-hover); }
+    .btn-login:hover { background: var(--cta-bg-hover); }
     .btn-login:active { transform: translateY(1px); }
     .btn-login:disabled { opacity: 0.6; cursor: not-allowed; box-shadow: none; }
 
@@ -729,20 +676,262 @@
       .login-form h1 { margin-bottom: 18px; }
       .form-group { margin-bottom: 14px; }
     }
+
+    /* ============================================================
+       入场动画（login-intro.js）
+       一个独立的覆盖层，播完整个 #intro 节点被移除。
+       登录页本身的布局不参与，删掉这段和那个 script 就完全回到原样。
+       ============================================================ */
+    /* 只取 ENTER 五个字母要用的字形，woff2 5.6KB。
+       font-display:block —— 宁可等这几毫秒，也不要先闪一帧回退字形。 */
+    @font-face {
+      font-family: 'DSEG14';
+      src: url('/static/fonts/DSEG14Classic-Regular.woff2') format('woff2');
+      font-weight: 400;
+      font-style: normal;
+      font-display: block;
+    }
+
+    /* 动画期间先把登录内容压住，播完由脚本摘掉 body 上的类。
+       卡片不是「淡入上浮」，而是从 logo 掉下来的那一点长出来：脚本把落点
+       写进 --zap-x/--zap-y（卡片内坐标），这里只负责起点小到几乎看不见。 */
+    .intro-running .login-container { opacity: 0; transform: scale(0.06); }
+    .intro-running .scene-meta { opacity: 0; }
+    .login-container {
+      /* 原点是落点而不是卡片中心，所以缩小的过程看起来是「收进那个点」、
+         放大是「从那个点铺开」，中间不经过「整体飘上来」那一版 */
+      transform-origin: var(--zap-x, 50%) var(--zap-y, 34%);
+      transition: opacity 0.34s ease, transform 0.62s cubic-bezier(.16, .84, .28, 1);
+    }
+
+    .intro {
+      /* 固定暗场，不跟随系统。原来还有一套白底黑链的白天版，浅色系统上
+         它跟后面的白底登录页连成一片白，没有「暗场聚光」的层次，反而更突兀，
+         所以整套删掉了。配色只走变量，下面这些规则不用改。 */
+      --intro-ink: #e8f3ff;
+      --intro-line: rgba(232, 243, 255, 0.72);
+      --intro-glow: rgba(206, 232, 255, 0.10);
+      --intro-skip: rgba(232, 243, 255, 0.58);
+      --intro-panel: rgba(7, 11, 18, 0.72);
+      position: fixed;
+      inset: 0;
+      z-index: 9000;
+      /* 背景透明：银河在下面的 #backdrop 里，这一层只是压在上面的按钮和品牌。
+         入场演完这一层被移除，银河照转——两者从来不是同一件事。 */
+      background: transparent;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      /* 不靠整层淡入：底色本来就该在首帧就铺满，整层 opacity 过渡会让
+         链子和按钮先半透明一瞬，看着像发灰 */
+    }
+
+    /* 银河：每帧在变，单独一层。转一圈快五十秒，用 30fps 重画就够，
+       没必要为了它把五十万个点的路径每帧重建一遍。 */
+    .intro-galaxy,
+    .intro-rain {
+      position: absolute;
+      inset: 0;
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* 底层：星场。静态位图，只在改尺寸/换肤时重画一次，
+       这点呼吸交给合成器，不进 canvas —— 每帧重画几千个点不值。
+       中央那片银河不在这里：它要转，每帧重画，走上层那张画布。 */
+    .intro-field {
+      position: absolute;
+      inset: 0;
+      display: block;
+      width: 100%;
+      height: 100%;
+      animation: field-breathe 7.5s ease-in-out infinite;
+    }
+    @keyframes field-breathe {
+      0%, 100% { opacity: 0.74; }
+      50% { opacity: 1; }
+    }
+
+    .intro-skip {
+      position: absolute;
+      top: 22px;
+      right: 26px;
+      z-index: 3;
+      padding: 7px 15px;
+      border: 1px solid var(--intro-line);
+      border-radius: 999px;
+      background: transparent;
+      color: var(--intro-skip);
+      font-family: inherit;
+      font-size: 12.5px;
+      letter-spacing: 0.06em;
+      cursor: pointer;
+      transition: color 0.2s, border-color 0.2s, background 0.2s;
+    }
+    .intro-skip:hover { color: var(--intro-ink); background: var(--intro-glow); }
+
+    /* 舞台：ENTER 和 logo 叠在同一格里，交接时位置不会跳 */
+    .intro-core {
+      position: relative;
+      z-index: 1;
+      display: grid;
+      place-items: center;
+    }
+    .intro-enter, .intro-brand { grid-area: 1 / 1; }
+
+    .intro-enter {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 236px;
+      height: 58px;
+      /* 左边多留 8px：letter-spacing 会在末字后面也补一个字距，
+         不补这一下，文字视觉重心会偏左 */
+      padding: 0 0 0 8px;
+      border: 1px solid var(--intro-line);
+      border-radius: 4px;
+      /* 半透明底：不铺满就会有一串字符从 ENTER 中间穿过去，读不成字 */
+      background: var(--intro-panel);
+      color: var(--intro-ink);
+      cursor: pointer;
+      font-family: 'DSEG14', ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 26px;
+      letter-spacing: 8px;
+      line-height: 1;
+      opacity: 0;
+      transition: opacity 0.5s ease 0.15s, box-shadow 0.3s ease, border-color 0.3s ease;
+      animation: intro-breathe 2.8s ease-in-out 1.4s infinite;
+    }
+    .intro.is-live .intro-enter { opacity: 1; }
+    .intro-enter:hover { border-color: var(--intro-ink); }
+    @keyframes intro-breathe {
+      0%, 100% { box-shadow: 0 0 0 0 transparent; }
+      50% { box-shadow: 0 0 0 7px var(--intro-glow); }
+    }
+
+    /* 左上角品牌：线条版标志 + 平台名，和登录卡片里那个是同形不同色 */
+    .intro-mark {
+      position: absolute;
+      top: 22px;
+      left: 26px;
+      z-index: 3;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      color: var(--intro-ink);
+      opacity: 0.7;
+      transition: opacity 0.28s ease;
+    }
+    .intro-mark.is-gone { opacity: 0; }
+    .intro-mark svg { display: block; width: 26px; height: 26px; }
+    .intro-mark-name {
+      font-family: var(--font-brand, var(--font-sans, inherit));
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: -0.2px;
+    }
+
+    /* 舞台上的品牌区是纯展示，必须挡掉命中测试：
+       它和 ENTER 叠在同一格里，opacity:0 也照样吃点击，不处理就点不动按钮 */
+    .intro-brand {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      opacity: 0;
+      pointer-events: none;
+      /* 等 ENTER 收成方块（0.46s 里到 0.36s 时已经基本收完）之后再亮。
+         提前亮就是两套形状在同一格里打架，看着就是卡了一下 */
+      transition: opacity 0.12s linear 0.36s;
+    }
+    .intro-brand.is-show { opacity: 1; }
+
+    .intro-logo { width: 96px; height: 96px; flex: none; color: var(--intro-ink); }
+    .intro-logo svg { display: block; width: 100%; height: 100%; }
+
+    /* 方框本身不动，只有里面的环转出来。
+       SVG 里的 transform-origin 要按 viewBox 坐标算，transform-box 得显式给。 */
+    .il-rings {
+      transform-box: view-box;
+      transform-origin: 24px 24px;
+    }
+    .intro-brand.is-show .il-rings { animation: il-spin 0.62s cubic-bezier(.2,.8,.25,1) 0.46s both; }
+    @keyframes il-spin {
+      from { transform: rotate(-150deg); opacity: 0; }
+      to { transform: rotate(0deg); opacity: 1; }
+    }
+
+    .intro-word {
+      font-family: var(--font-brand, var(--font-sans, inherit));
+      font-size: 40px;
+      font-weight: 700;
+      letter-spacing: -0.5px;
+      line-height: 1;
+      color: var(--intro-ink);
+      white-space: nowrap;
+      /* 从左往右「擦」出来，不是淡入——淡入看不出方向 */
+      clip-path: inset(0 100% 0 0);
+      transition: clip-path 0.62s cubic-bezier(.65,0,.35,1);
+    }
+    .intro-brand.is-named .intro-word { clip-path: inset(0 0 0 0); }
+    .intro-brand.is-flying .intro-word {
+      opacity: 0;
+      transition: opacity 0.18s ease;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .intro-enter { animation: none; }
+      .intro-field { animation: none; opacity: 1; }
+    }
+
+    /* 窄屏：96px 的 logo 加 40px 的字会顶到边，整体缩一档 */
+    @media (max-width: 460px) {
+      .intro-logo { width: 68px; height: 68px; }
+      .intro-word { font-size: 30px; }
+      .intro-brand { gap: 16px; }
+    }
   </style>
 </head>
-<body>
-  <div class="scene" aria-hidden="true">
-    <div class="scene-photo"></div>
-    <video class="scene-video" id="scene-video" muted loop playsinline preload="none" aria-hidden="true"></video>
-    <div class="scene-layer scene-warm"></div>
-    <div class="scene-layer scene-cool"></div>
-    <div class="scene-layer scene-gray"></div>
-    <div class="scene-layer scene-dim"></div>
-    <div class="scene-clouds" id="scene-clouds"></div>
-    <div class="scene-stars" id="scene-stars"></div>
-    <canvas class="scene-precip" id="scene-precip"></canvas>
-    <div class="scene-vignette"></div>
+<body class="intro-running scene-dark">
+  <!-- 入场动画覆盖层。播完由 login-intro.js 移除；脚本没跑起来时，
+       页面底部有一段兜底会把它清掉，不至于停在空白上。 -->
+  <!-- 常驻背景：星场 + 银河。它不在 #intro 里，因为入场演完 #intro 会被
+       整个移除，而这片星系要留下来当登录页的底。流星还是只属于入场阶段。 -->
+  <div class="backdrop" id="backdrop" aria-hidden="true">
+    <canvas class="intro-field" id="intro-field"></canvas>
+    <canvas class="intro-galaxy" id="intro-galaxy"></canvas>
+    <canvas class="intro-rain" id="intro-rain"></canvas>
+  </div>
+
+  <div class="intro" id="intro">
+    <!-- 左上角品牌。和台下那张卡片用的是同一个形状，这里用线条版：
+         黑底白链的场景里，填色渐变标志会像贴上去的贴纸 -->
+    <div class="intro-mark" id="intro-mark" aria-hidden="true">
+      <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <rect x="1.4" y="1.4" width="45.2" height="45.2" rx="12" stroke="currentColor" stroke-width="2.6"/>
+        <path d="M24 36 A 12 12 0 1 1 36 24" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+        <path d="M24 18 A 6 6 0 1 1 18 24" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+      </svg>
+      <span class="intro-mark-name">OmniAssist</span>
+    </div>
+    <button class="intro-skip" id="intro-skip" type="button">跳过</button>
+    <div class="intro-core">
+      <button class="intro-enter" id="intro-enter" type="button" aria-label="进入">ENTER</button>
+      <div class="intro-brand" id="intro-brand">
+        <div class="intro-logo" id="intro-logo">
+          <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="OmniAssist">
+            <rect class="il-square" x="1.4" y="1.4" width="45.2" height="45.2" rx="12"
+                  stroke="currentColor" stroke-width="2.6"/>
+            <g class="il-rings">
+              <path d="M24 36 A 12 12 0 1 1 36 24" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+              <path d="M24 18 A 6 6 0 1 1 18 24" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+            </g>
+          </svg>
+        </div>
+        <div class="intro-word" id="intro-word">OmniAssist</div>
+      </div>
+    </div>
   </div>
 
   <!-- 左上角：定位 + 天象 / 日期 + 时间。定位与天象等接口回来才显示，日期时间先上 -->
@@ -775,19 +964,14 @@
     <div class="login-form">
       <div class="show-brand">
         <div class="show-logo">
+          <!-- 与开场动画那枚同一个形：描边方框 + 内外两道缺口相背的弧，
+               全部用 currentColor，所以深色下是白线、浅色下是墨线 -->
           <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="OmniAssist">
-            <defs>
-              <linearGradient id="oa-brand" x1="0" y1="0" x2="48" y2="48" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stop-color="#3B82F6"/>
-                <stop offset="52%" stop-color="#6366F1"/>
-                <stop offset="100%" stop-color="#8B5CF6"/>
-              </linearGradient>
-            </defs>
-            <rect width="48" height="48" rx="13" fill="url(#oa-brand)"/>
+            <rect x="1.5" y="1.5" width="45" height="45" rx="12" stroke="currentColor" stroke-width="2.6"/>
             <!-- 外环：缺口朝右下，代表向外交付 -->
-            <path d="M24 36 A 12 12 0 1 1 36 24" stroke="#FFFFFF" stroke-width="2.9" stroke-linecap="round"/>
+            <path d="M24 36 A 12 12 0 1 1 36 24" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
             <!-- 内环：缺口朝左上，与外环反向，形成"内外两圈在转"的关系 -->
-            <path d="M24 18 A 6 6 0 1 1 18 24" stroke="#FFFFFF" stroke-width="2.9" stroke-linecap="round"/>
+            <path d="M24 18 A 6 6 0 1 1 18 24" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
           </svg>
         </div>
         <div>
@@ -973,6 +1157,159 @@
       usernameInput.focus();
     }
 
+    /* 登录成功的退场：卡片收缩 → 那枚 logo 绕核球半圈落到左上角。
+       路径不是直线也不是贝塞尔：以银河核球为极点做一次极坐标插值
+       （半径 520→639、角度转过 115°），再按弧长重采样，速度均匀。
+       这样它读起来是「卫星脱离轨道」，跟背景那片转着的星系是一次呼吸；
+       直线位移则像被吸尘器吸走——星系在身后转，logo 却完全不理会它。
+       时长约 1.03s（收缩 0.25 + 绕行 0.78）：上一版 0.33s 飞完全程，
+       用户反馈「有些快」，那是被吸走的感觉的一半来源。 */
+    function playExit() {
+      var card = document.querySelector('.login-container');
+      var slot = document.querySelector('.show-logo');
+      if (!card || !slot) return Promise.resolve();
+
+      var r = slot.getBoundingClientRect();
+      var cr = card.getBoundingClientRect();
+      var ax = r.left + r.width / 2;
+      var ay = r.top + r.height / 2;
+      card.style.transformOrigin = (ax - cr.left) + 'px ' + (ay - cr.top) + 'px';
+
+      var flyer = document.createElement('div');
+      flyer.className = 'exit-logo';
+      flyer.innerHTML = slot.innerHTML;
+      flyer.style.left = r.left + 'px';
+      flyer.style.top = r.top + 'px';
+      flyer.style.width = r.width + 'px';
+      flyer.style.height = r.height + 'px';
+      document.body.appendChild(flyer);
+
+      card.classList.add('is-exiting');
+      // 左上角清场：这枚 logo 的落点跟天气文字是同一个位置
+      document.body.classList.add('is-leaving');
+
+      // 终点 = 聊天页侧栏那枚 logo 的位置。
+      var gal = document.getElementById('intro-galaxy');
+      var chh = gal ? gal.clientHeight : window.innerHeight;
+      var gy = chh / 2;
+      var bx = 34, by = 34;
+
+      // 形状是「抛出去的一颗球」：从卡片向左下探，绕过核球下方，再沿左侧
+      // 升上来，末端轻轻冲过一点再落回角落。
+      //
+      // 拆成两段二次贝塞尔，因为单条三次做不出来：下探要求中间控制点压到
+      // y≈900，回勾又要求末端控制点贴着终点，两个要求互相抵消，曲线退化成
+      // 一条缓坡（试过：y 从 236 单调滑到 34，跟直线没区别）。
+      // 二次贝塞尔在 t=0.5 处 = 0.25A + 0.5C + 0.25B，所以「过指定点」能直接反解控制点。
+      var wide = (ax - bx) > 520 && (cr.left - bx) > 200;
+      var pts = [], lens = [0], i, k, u, px, py;
+
+      if (wide) {
+        var lowX = bx + (ax - bx) * 0.45;      // 弧底：核球下方偏左
+        var lowY = gy + chh * 0.12;
+        var qx = bx + (ax - bx) * 0.10;        // 两段的接缝，已经贴到左边
+        var qy = ay - (ay - by) * 0.15;
+        var d1x = 2 * lowX - (ax + qx) / 2, d1y = 2 * lowY - (ay + qy) / 2;
+        var vx = bx + 42, vy = by + 14;        // 末端的顶点，比落点高 14px：那个小勾
+        var d2x = 2 * vx - (qx + bx) / 2, d2y = 2 * vy - (qy + by) / 2;
+
+        var SEG = 60, sg, t, v2;
+        for (sg = 0; sg < 2; sg++) {
+          for (i = sg ? 1 : 0; i <= SEG; i++) {
+            t = i / SEG;
+            v2 = 1 - t;
+            if (sg) {
+              px = v2 * v2 * qx + 2 * v2 * t * d2x + t * t * bx;
+              py = v2 * v2 * qy + 2 * v2 * t * d2y + t * t * by;
+            } else {
+              px = v2 * v2 * ax + 2 * v2 * t * d1x + t * t * qx;
+              py = v2 * v2 * ay + 2 * v2 * t * d1y + t * t * qy;
+            }
+            pts.push([px, py]);
+            if (pts.length > 1) {
+              lens.push(lens[lens.length - 1] +
+                Math.hypot(px - pts[pts.length - 2][0], py - pts[pts.length - 2][1]));
+            }
+          }
+        }
+      } else {
+        // 窄屏：卡片几乎占满宽度，绕下方会从卡片中间穿过去，退回一条上凸短弧
+        var midX = (ax + bx) / 2;
+        var yGoal = Math.min(gy - 90, Math.max(by + 18, by + (ay - by) * 0.22));
+        var cxp = midX, cyp = 2 * yGoal - (ay + by) / 2;
+        for (i = 0; i <= 64; i++) {
+          k = i / 64;
+          u = 1 - k;
+          px = u * u * ax + 2 * u * k * cxp + k * k * bx;
+          py = u * u * ay + 2 * u * k * cyp + k * k * by;
+          pts.push([px, py]);
+          if (i) lens.push(lens[i - 1] + Math.hypot(px - pts[i - 1][0], py - pts[i - 1][1]));
+        }
+      }
+      var N = pts.length - 1;
+      var total = lens[N];
+
+      function at(s) {
+        var d = s * total, lo = 0, hi = N, mid;
+        while (lo < hi) {
+          mid = (lo + hi) >> 1;
+          if (lens[mid] < d) lo = mid + 1; else hi = mid;
+        }
+        if (lo < 1) lo = 1;
+        var seg = lens[lo] - lens[lo - 1] || 1;
+        var f = (d - lens[lo - 1]) / seg;
+        return [
+          pts[lo - 1][0] + (pts[lo][0] - pts[lo - 1][0]) * f,
+          pts[lo - 1][1] + (pts[lo][1] - pts[lo - 1][1]) * f
+        ];
+      }
+
+      var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      // 1.2s：上一版 0.9s 读着像「被吸过去」。再长就挡路了——密码对了以后
+      // 用户已经在等页面，过场只是给他一个「成了」的确认。
+      var DUR = reduce ? 240 : 1200;
+
+      return new Promise(function (resolve) {
+        // 卡片收到只剩一小块时接手。之前 250ms 时卡片已经缩到 16%，
+        // 视觉上卡片没了、这枚 logo 却原地站着不动，要再等一拍才起飞——
+        // 那半拍就是「不连贯」的来源。现在 200ms 起，卡片还在收缩的
+        // 后半段（0.42s 的曲线此时速度最快），两个动作叠在一起。
+        setTimeout(function () {
+          var t0 = 0;
+          function step(now) {
+            if (!t0) t0 = now;
+            var p = Math.min(1, (now - t0) / DUR);
+            // 接近匀速：0.85 的直线 + 0.15 的平滑。之前是 0.72/0.28，
+            // 后段减速太明显——轨迹在左侧那半段的点密得能数出来，读成「先快后停」。
+            // 纯 linear 又会在起步那一帧像被弹出去，留 15% 收边。
+            var e = 0.85 * p + 0.15 * (p * p * (3 - 2 * p));
+            var pos = reduce ? [ax + (bx - ax) * e, ay + (by - ay) * e] : at(e);
+            var w = r.width + (28 - r.width) * e;
+            // 尺寸靠改 width 而不是 scale：scale 是把这个盒子当位图去缩，
+            // 40px 描边缩到 28px 会软一圈；改宽高则 SVG 每次都按新尺寸重画。
+            // left/top 固定的是左上角，盒子变小中心会往左上跑，得补 (r.width-w)/2。
+            flyer.style.width = w + 'px';
+            flyer.style.height = w + 'px';
+            // 角度跟入场同一套：飞行段保持 -18° 的抛出姿态，到最后 18% 才摆正。
+            // 中途一直在转的话，小图标每帧都在重采样，又糊又乱。
+            var rot = p < 0.82 ? -18 : -18 * (1 - (p - 0.82) / 0.18);
+            var dx = pos[0] - ax + (r.width - w) / 2;
+            var dy = pos[1] - ay + (r.width - w) / 2;
+            flyer.style.transform =
+              'translate(' + dx + 'px,' + dy + 'px) rotate(' + rot + 'deg)';
+            // 最后 8% 才淡：它接的是下一页的同一枚 logo，
+            // 得先让人看见它真的落进左上角再交接
+            flyer.style.opacity = String(p < 0.92 ? 1 : Math.max(0, 1 - (p - 0.92) / 0.08));
+            if (p < 1) requestAnimationFrame(step);
+            else { flyer.remove(); resolve(); }
+          }
+          requestAnimationFrame(step);
+          // 兜底：标签页被切走时 rAF 会停，不能让跳转卡死在动画上
+          setTimeout(function () { flyer.remove(); resolve(); }, DUR + 200);
+        }, 200);
+      });
+    }
+
     async function handleLogin() {
       const username = usernameInput.value.trim();
       const password = passwordInput.value;
@@ -1001,6 +1338,10 @@
         if (res.ok) {
           const data = await res.json();
           document.cookie = `auth_token=${data.token}; path=/; max-age=604800; SameSite=Lax`;
+          /* 让聊天页知道「这枚 logo 是从登录页飞过来的」：那边给侧栏 logo
+             加一个落位缩放，跨页面的动作才接得上。标签页关掉就失效，正合适。 */
+          try { sessionStorage.setItem('oa-brand-land', '1'); } catch (e) {}
+          await playExit();
           if (data.must_change_password) {
             window.location.href = '/?must_change_password=1';
           } else {
@@ -1109,6 +1450,17 @@
         }
       });
     })();
+  </script>
+  <script src="/static/js/login-intro.js"></script>
+  <script>
+    /* 兜底：login-intro.js 没加载或抛错时不能把人留在覆盖层上。
+       脚本一起来就会写 body.dataset.introLive，三秒还没写就说明它没跑。 */
+    setTimeout(function () {
+      if (document.body.dataset.introLive) return;
+      document.body.classList.remove('intro-running');
+      var el = document.getElementById('intro');
+      if (el) el.remove();
+    }, 3000);
   </script>
 </body>
 </html>

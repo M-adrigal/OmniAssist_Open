@@ -71,6 +71,23 @@ window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e)
 // ===== 事件绑定 =====
 document.addEventListener('DOMContentLoaded', () => {
   initTheme();
+
+  /* 登录页那枚 logo 是飞到左上角才跳转的，这里给它一个落位的缩放，
+     两个页面才接得上。标记用完即删：刷新页面不该再播一遍。
+     标签页关掉 sessionStorage 就没了，正好只覆盖「刚登录完」这一种进入方式。 */
+  try {
+    if (sessionStorage.getItem('oa-brand-land')) {
+      sessionStorage.removeItem('oa-brand-land');
+      const bl = document.querySelector('.brand-logo');
+      if (bl) {
+        bl.classList.add('is-landing');
+        // 动画只该播一次。让它自然播完再摘类，否则 fill:both 会一直挂着，
+        // 之后任何一次「重新加类」都不会再有动画（同一个 animation 不重播）
+        bl.addEventListener('animationend', () => bl.classList.remove('is-landing'), { once: true });
+      }
+    }
+  } catch (e) { /* 隐私模式下 sessionStorage 会抛，静默跳过 */ }
+
   // 消息导航（右侧问题刻度条 + 回到底部浮标）。
   // 必须在这里初始化：它依赖 #chat-messages 与 state.sessionContainers 都已就位，
   // 早于 DOMContentLoaded 绑不上滚动容器。

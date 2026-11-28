@@ -244,6 +244,12 @@
   // 220 点约每 4800 像素一颗，才是「点缀」的密度。
   var STAR_MAX = 220;
 
+  /* 背景暗到什么时候把面板翻成深色。
+     判据是「素材亮度 × 最终滤镜增益」，不是主题偏好：
+     浅色主题的白面板叠在夜景上，52% 白透出来的是一块脏灰（#c9ccd1），
+     背后又是均匀的夜空，backdrop-filter 连一个像素都不会变。 */
+  var PANEL_DARK_LUMA = 95;
+
   /* 密度 → 整层透明度。密度低不代表整层要淡：
      0.26 的密度如果直接当透明度用，就是「又少又淡」，
      画面上等于没有星。这里做下限压缩，少的星星仍然看得见。 */
@@ -421,6 +427,18 @@
     el.style.setProperty('--scene-bri', bri.toFixed(3));
     el.style.setProperty('--scene-sat', (scene.sat === undefined ? 1 : scene.sat).toFixed(3));
     el.style.setProperty('--scene-con', (scene.con === undefined ? 1 : scene.con).toFixed(3));
+
+    /* 面板明暗跟背景走，不跟主题走。
+       夜间素材原生亮度只有 29，就算乘完增益也远低于白天那几段；
+       这种底色上放浅色玻璃，卡片会变成一块没有材质的灰板。
+       翻成深色玻璃后：白字有对比，背后透出来的是城市灯光而不是一片黑，
+       模糊才看得出是玻璃。渐变兜底（没有视频）按基准亮度 145 算。 */
+    var sceneLuma = 145;
+    var mm = manifest();
+    if (bgKey && mm && mm.clips && mm.clips[bgKey]) sceneLuma = mm.clips[bgKey].luma;
+    if (el.classList) {
+      el.classList.toggle('scene-dark', sceneLuma * bri < PANEL_DARK_LUMA);
+    }
 
     if (typeof document !== 'undefined') {
       var stars = document.getElementById('scene-stars');

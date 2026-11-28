@@ -44,6 +44,22 @@
   align-items: center;
 }
 
+/* 从登录页飞过来的那枚 logo，落地时收一下：新页面的 logo 直接从 1 开始
+   会像「凭空出现」，补一个从 1.25 回到 1 的小缩放，动作才连得上。
+   只在刚登录完那一帧加这个类，刷新不会有。 */
+@keyframes brand-land {
+  0% { transform: scale(1.24); opacity: 0.55; }
+  62% { transform: scale(0.97); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+.brand-logo.is-landing {
+  animation: brand-land 0.42s cubic-bezier(.2, .9, .3, 1) both;
+  transform-origin: 50% 50%;
+}
+@media (prefers-reduced-motion: reduce) {
+  .brand-logo.is-landing { animation: none; }
+}
+
 .brand-name {
   flex: 1;
   min-width: 0;
@@ -55,6 +71,18 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 字标与欢迎页大标题共用同一条渐变（--brand-grad-text）：
+   两处是同一个名字，颜色必须一模一样，否则一个偏白一个偏蓝，会显得是两套品牌。
+   小字号下渐变确实淡，但用户要的就是「跟下面那个一样」，不做加强。 */
+@supports ((-webkit-background-clip: text) or (background-clip: text)) {
+  .brand-name {
+    background: var(--brand-grad-text);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
 }
 
 /* 品牌行右侧两个入口：只留图标本身的重量，不再各占一块灰底方块——

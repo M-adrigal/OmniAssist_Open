@@ -199,7 +199,7 @@ sudo ufw enable
 
 全部在「设置」里点选，改完保存即热更新，无需重启。
 
-**模型**：填 Key、Base URL（OpenAI 兼容端点）、模型名、上下文上限（`32k`/`128k`，留空不限）四项即可，迭代次数与温度用默认。管理员配「全局模型配置」供全站共享，个人配置优先级更高。
+**模型**：填 Key、Base URL（OpenAI 兼容端点）、模型名、上下文上限（自由填写，如 `128k`；留空表示不限）四项即可，迭代次数与温度用默认。管理员配「全局模型配置」供全站共享，个人配置优先级更高。
 
 **联网搜索**（可选）：「设置 → 联网搜索」选 DeepSeek 或 Tavily，两把 Key 独立。选了哪家只用哪家，**不回落**：选 DeepSeek 没填 Key 会直接报「未配置」。
 
@@ -207,13 +207,9 @@ sudo ufw enable
 
 **外观**（可选）：朗读用浏览器原生语音，服务端不用装 TTS；形象的毛绒材质依赖 WebGL2，不支持时降级为平涂。
 
-登录页背景是六段天气视频（`static/video/`，已入库约 24MB），想换素材就重建，**不要手改生成的清单**：
+登录页背景是一块常驻旋转的银河，由前端绘制，不需要素材、不需要 ffmpeg，也不用配置。
 
-```bash
-python3 scripts/build_weather_video.py    # 需 ffmpeg 与网络，只在本机跑一次
-```
-
-不想用视频就删掉 `static/js/weather-video-manifest.js`，页面退回渐变底，不报错。
+`static/video/` 里还留着六段天气视频（约 24MB）与生成脚本 `scripts/build_weather_video.py`，但页面已不再挂载视频层，**删掉它们不影响登录页任何可见效果**。想恢复视频背景属于前端改动，见 `AGENTS.md` 的架构约束。
 
 ## 11. 两个不要做
 
@@ -225,16 +221,9 @@ python3 scripts/build_weather_video.py    # 需 ffmpeg 与网络，只在本机�
 
 ## 12. 上线之后
 
-运维与排障单独成册：[`OPERATIONS.md`](OPERATIONS.md)。
-
-| 要做的事 | 去哪 |
-|---|---|
-| 升级到新版本 | OPERATIONS 1（`bash scripts/deploy.sh`） |
-| 服务起不来、反复重启 | OPERATIONS 5.1（先看 `journalctl -u agent -n 50`） |
-| 模型请求全部 `Connection error.` | OPERATIONS 5.3（`grep "模型出网" logs/app.log`） |
-| 技能跑不起来 / 依赖缺失 | OPERATIONS 5.5 |
-| 进数据库管理界面 | OPERATIONS 4（`ssh -L 17521:127.0.0.1:17521`） |
-| 备份与恢复 | OPERATIONS 3 |
+运维与排障单独成册：[`OPERATIONS.md`](OPERATIONS.md)。常用四个入口：升级跑 `bash scripts/deploy.sh`；
+服务起不来先看 `journalctl -u agent -n 50`；模型请求全报 `Connection error.` 看它的 5.3；
+进数据库管理界面走 SSH 隧道（`ssh -L 17521:127.0.0.1:17521`）。
 
 ## 13. 安全边界（默认已生效，无需配置）
 

@@ -8,8 +8,8 @@
 
 /* ===== 按钮 ===== */
 .btn-primary {
-  background: var(--accent);
-  color: #fff;
+  background: var(--cta-bg);
+  color: var(--cta-fg);
   border: none;
   padding: 10px 20px;
   border-radius: var(--radius);
@@ -19,7 +19,7 @@
   transition: background var(--transition);
 }
 
-.btn-primary:hover { background: var(--accent-hover); }
+.btn-primary:hover { background: var(--cta-bg-hover); }
 
 .full-width { width: 100%; }
 

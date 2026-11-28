@@ -186,17 +186,11 @@ function _welcomeHtml() {
       <div class="welcome-message">
         <div class="welcome-brand">
           <span class="welcome-logo">
+            <!-- 与 index.html 静态首屏、侧栏、登录页同一枚线条标记 -->
             <svg width="38" height="38" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="OmniAssist">
-              <defs>
-                <linearGradient id="oa-brand-mark" x1="0" y1="0" x2="48" y2="48" gradientUnits="userSpaceOnUse">
-                  <stop offset="0%" stop-color="#3B82F6"/>
-                  <stop offset="52%" stop-color="#6366F1"/>
-                  <stop offset="100%" stop-color="#8B5CF6"/>
-                </linearGradient>
-              </defs>
-              <rect width="48" height="48" rx="13" fill="url(#oa-brand-mark)"/>
-              <path d="M24 36 A 12 12 0 1 1 36 24" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
-              <path d="M24 18 A 6 6 0 1 1 18 24" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+              <rect x="1.6" y="1.6" width="44.8" height="44.8" rx="12" stroke="currentColor" stroke-width="2.8"/>
+              <path d="M24 36 A 12 12 0 1 1 36 24" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/>
+              <path d="M24 18 A 6 6 0 1 1 18 24" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/>
             </svg>
           </span>
         </div>

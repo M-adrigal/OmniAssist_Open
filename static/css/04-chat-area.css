@@ -178,16 +178,11 @@
   letter-spacing: -0.4px;
   color: var(--text-primary);
 }
-/* 标题与左上角品牌图标的蓝紫渐变呼应；不支持背景裁剪时退回纯色文字 */
+/* 品牌字标渐变：跟侧栏那条是同一份变量，改一处两处一起变。
+   不支持背景裁剪的浏览器退回纯色（上面那条 color 就是兜底）。 */
 @supports ((-webkit-background-clip: text) or (background-clip: text)) {
   .welcome-message h1 {
-    background: linear-gradient(112deg, var(--text-primary) 34%, #3B82F6 68%, #8B5CF6 100%);
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
-  }
-  .dark .welcome-message h1 {
-    background: linear-gradient(112deg, #f5f5f7 30%, #60a5fa 70%, #a78bfa 100%);
+    background: var(--brand-grad-text);
     -webkit-background-clip: text;
     background-clip: text;
     -webkit-text-fill-color: transparent;
@@ -673,9 +668,9 @@
   width: 36px;
   height: 36px;
   border-radius: 999px;
-  background: var(--accent);
+  background: var(--cta-bg);
   border: none;
-  color: #fff;
+  color: var(--cta-fg);
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -684,7 +679,7 @@
   flex-shrink: 0;
 }
 
-.btn-send:hover { background: var(--accent-hover); }
+.btn-send:hover { background: var(--cta-bg-hover); }
 .btn-send:active { transform: scale(0.96); }
 .btn-send:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
 
