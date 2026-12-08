@@ -19,16 +19,32 @@
 - **前端** 原生 JS/HTML/CSS，无框架、无构建工具
 - **时间口径** 全库统一本地时间：代码写 `datetime.now()`，建表默认 `datetime('now','localtime')`。禁用 `CURRENT_TIMESTAMP`（SQLite 中是 UTC），时间字段一律显式传值
 
+**Docker 是独立宿主机服务**：Docker/Colima daemon 与 Agent 服务分别启动；需要 Skill Docker 或终端 Docker 时先 `colima start` / 启动 Docker Desktop，再 `python server/main.py`。只使用宿主沙箱时不需要 Docker。
+
 **环境变量**（均有默认值）：
 
 | 变量 | 作用 |
 |---|---|
 | `AGENT_PORT` | 仅 `scripts/deploy.sh` 的健康探测使用，默认 17520；服务本身端口硬编码在 `server/main.py` |
 | `SANDBOX_NETWORK_ALLOWLIST` | 沙箱网络出口白名单（逗号分隔主机后缀）；留空即完全禁止外联 |
+| `APP_NET_ALLOWLIST` | 生成应用可访问的外部 API 域名初始值（设置 → 应用联网里保存的 `data/app_network.json` 优先） |
+| `TERMINAL_SANDBOX` | `host`（默认）/ `docker` / `require`；Docker 终端隔离，见 deploy.md 5.1 |
+| `TERMINAL_DOCKER_IMAGE` | 终端沙箱镜像，默认 `omniassist-terminal:latest` |
+| `TERMINAL_DOCKER_NETWORK` | 终端容器网络，默认 `none`；联网用 `bridge` + `TERMINAL_DOCKER_PROXY=1` |
+| `TERMINAL_DOCKER_PROXY` | 容器内是否注入出口代理，默认 `0`；仅 `bridge` 时有意义 |
+| `BROWSER_IDLE_SECONDS` | 用户 Chrome 空闲回收秒数，默认 `1800`；`0` 表示不按空闲关闭 |
+| `EGRESS_PROXY_BIND` | 出口代理监听地址，默认 `127.0.0.1`；容器联网时才需要改为 `0.0.0.0`，必须配防火墙 |
+| `EGRESS_REQUIRE_AUTH` | 出口代理是否强制每用户令牌，默认 `0`；浏览器/终端自动带令牌，截图等匿名调用会失败，需同时改造 |
+| `EGRESS_USER_QUOTA` / `EGRESS_USER_QUOTA_WINDOW` | 每用户窗口内请求上限，默认 `300` / `60s`；`0` 关闭 |
 | `SANDBOX_WRITE_DIRS` | 追加沙箱写白名单目录 |
+| `SKILL_SANDBOX` | Skill 执行隔离：`auto` / `host` / `docker` / `require`；生产建议 `docker` |
+| `SKILL_DOCKER_IMAGE` | Skill Docker 镜像，默认 `omniassist-skill-sandbox:latest` |
+| `SKILL_DOCKER_NETWORK` | Skill 容器网络，默认 `none`；声明域名时配合 egress proxy |
+| `SKILL_DOCKER_USER` | Skill 容器运行用户，默认宿主 UID:GID |
 | `SANDBOX_PIP_INDEX` | 沙箱依赖安装的 pip 镜像源 |
 | `REDIS_URL` | 审批与信任模式共享存储；多 worker 部署必须设，留空用进程内存 |
-| `AGENT_STREAM_STOP_GRACE` | 客户端断开后后台任务自动取消的宽限秒数，默认 60，0 表示关闭 |
+| `AGENT_STREAM_STOP_GRACE` | 客户端断开后后台任务自动取消的宽限秒数，默认 0（不自动停，任务与 SSE 解耦）；设 300 可回收孤儿任务 |
+| `AGENT_LLM_IDLE_TIMEOUT` | 单条模型流多少秒收不到任何数据就判定僵死、报错收尾，默认 300；`0` 关闭兜底。只发心跳不出数据的网关会让一轮对话无限挂着 |
 | `PARALLEL_TOOL_MAX_WORKERS` | **单批**线程数，默认 4；`<=0` 整批退化为串行。只管一批，不是全服上限 |
 | `PARALLEL_GLOBAL_FAST` / `PARALLEL_USER_FAST` | 快池（纯本地计算）全局 / 单用户额度，默认 16 / 4 |
 | `PARALLEL_GLOBAL_NET` / `PARALLEL_USER_NET` | 网络池（搜索、抓网页）额度，默认 8 / 4 |
@@ -57,12 +73,12 @@ python scripts/clean_orphans.py           # 查孤儿数据（默认只报告，
 多文件平铺 + 全局作用域，无模块系统。`static/js/` 下文件按序号顺序在 `index.html` 加载，序号即加载顺序。
 
 1. 新增函数/变量放进职责对应的文件；不好归类时放 `08-picker-ui.js`（通用 UI）或 `01-core.js`（通用工具）
-2. **顶层符号名全项目唯一**——多个 `<script>` 共享作用域，重名会静默覆盖。改完跑 `scripts/check_static.py`
+2. **顶层符号名全项目唯一**——多个 `<script>` 共享作用域，重名会静默覆盖。改完跑 `tests/check_static.py`
 3. `12-theme-init.js` 必须最后加载（含 `DOMContentLoaded` 入口）
 4. 不引入 ES Module、npm 依赖或构建工具
 5. 独立页面（如 `usage.html`）用单独脚本 + IIFE 包裹 + `'use strict'`
 
-新增功能的顺序：在对应 js 文件加函数 → 样式加到 `static/css/` 对应职责文件 → `node --check` → `python3 scripts/check_static.py`。
+新增功能的顺序：在对应 js 文件加函数 → 样式加到 `static/css/` 对应职责文件 → `node --check` → `python3 tests/check_static.py`。
 
 ### 4.2 改动路径
 
@@ -70,22 +86,61 @@ python scripts/clean_orphans.py           # 查孤儿数据（默认只报告，
 |---|---|---|
 | 加工具能力 | `agent/skills/<name>/SKILL.md` + `scripts/<tool>.py`（含 `execute()`） | 脚本在沙箱跑；额外依赖写 `# DEPENDENCIES:` 注释 |
 | 加 API 端点 | `server/routes/` 新模块 → `routes/__init__.py` 的 `routers` 注册 | 字面路径必须排在参数化路径前，否则 `GET /trash` 会被 `GET /{id}` 吃掉 |
-| 加表/列 | 核心表在 `server/database.py::init_db()`；`model_providers`/`model_entries` 在 `model_store.py`，`token_usage`/`usage_pending` 在 `usage_store.py`，记忆三表在 `memory_store.py`，`search_usage` 在 `search_runtime.py` | `CREATE TABLE IF NOT EXISTS` + 幂等 `ALTER`；先 `grep` 确认表建在哪个模块，往 `init_db()` 硬塞会与模块自初始化打架 |
+| 改浏览器 / 终端 | `server/browser_manager.py`、`browser_live.py`、`terminal_manager.py`、`routes/browser.py`、`routes/terminal.py`、`static/js/21-preview-dock.js` | 浏览器按 `public_id` 隔离，终端按 `(user_id, session_id, tab)` 隔离；删除会话必须清理两者 |
+| 改出口代理 / 应用联网 | `server/net/egress_proxy.py`、`app_network.py`、`app_proxy.py`、`routes/app_network.py` | 代理认证/配额、白名单、密钥作用域和 SSRF 校验必须同时测 |
+| 加表/列 | 核心表在 `server/database.py::init_db()`；`model_providers`/`model_entries` 在 `server/stores/model.py`，`token_usage`/`usage_pending` 在 `server/stores/usage.py`，记忆三表在 `server/stores/memory.py`，`search_usage` 在 `search_runtime.py` | `CREATE TABLE IF NOT EXISTS` + 幂等 `ALTER`；先 `grep` 确认表建在哪个模块，往 `init_db()` 硬塞会与模块自初始化打架 |
 | 改 SSE 事件 | 后端 `chat.py` 的 `yield` + 前端 `04-stream.js::handleStreamEvent` | 两处必须同时改；事件名不一致不报错、只静默失效 → 跑 `check_contract.py` |
 | 改前端脚本 | `static/js/` 新文件 → `index.html` 按顺序加 `<script>` | 顶层符号唯一；`12-theme-init.js` 永远最后 → 跑 `check_static.py` |
 | 改前端请求 | `05-chat-actions.js` / `06-attachments-files.js` 等 | 请求体字段与 `server/models.py` 对齐 → 跑 `check_contract.py` + `test_send_body.py` |
 | 改样式 | `static/css/` 对应职责文件 | 文件顺序即层叠顺序 → 跑 `check_static.py` + `test_frontend_flows.py` |
 | 改沙箱边界 | `agent/sandbox.py` | 删 `os.*` 前先查标准库是否依赖它（`os.open` → `tempfile`）→ 跑 `test_sandbox_compat.py` |
 | 改并行 / 并发额度 | `agent/parallel_executor.py` | 额度令牌只包住「执行那一刻」，**绝不能包住审批等待**（用户不点确认会把全服堵死）。新执行路径必须过 `execute_gated()` / `execute_batch()` → 跑 `test_parallel_executor.py` |
+| 改访问范围 / 审批 | `server/stores/trust.py`、`server/routes/approval.py`、`server/routes/chat.py`、`server/terminal_policy.py`、`js/08-picker-ui.js` | `read` / `workspace` / `full`；完全权限仅管理员；模式落 `sessions.permission_mode`。工作区内终端命令自动放行，删除/安装/联网/越界才审批；`docker` / `colima` / `kubectl` 也算越界，逐次审批。**skip 必须返回完整结果字典（含 `error=False`、`skipped=True`）**，否则后续 `r["error"]` 会 KeyError → 跑 `test_terminal_manager.py` / `test_shared_state.py` / `test_frontend_flows.py` / `test_terminal_policy.py` |
 | 改系统提示词 | `agent/agent.py` 的 `_TOOL_BATCH_RULE` / `_DELIVERABLE_RULE` | 不要写具体工具名，名字会漂；判据写成条件式而不是罗列 → 跑 `test_prompt_tools.py` |
-| 改技能存储 | `skill_editor.py` / `skill_sync.py` / `skill_upload.py` | 上传技能是 DB-only，对账必须跳过它 → 跑 `test_skill_sync.py` + `test_skill_upload.py` |
+| 改平台操作手册 | `docs/USER_MANUAL.md`、`server/platform_help.py` | 手册不塞系统提示词；`platform_help` 按问题检索，改完跑 `test_platform_help.py` |
+| 改技能存储 | `skill_editor.py` / `skill_sync.py` / `server/skill_install.py` / `server/skill_hub.py` | 上传/市场安装是 DB-only，对账必须跳过；新增 DB-only 来源要加进 `skill_sync._DB_ONLY_SOURCES`（漏了列表会被当幽灵行过滤、启动对账还会删）→ 跑 `test_skill_sync.py` + `test_skill_upload.py` + `test_skill_hub.py` |
 | 改用量聚合 / 明细 | `usage_store.list_session_usage` / `session_detail` + `routes/usage.py` + `usage.js::openDetail` | 无会话调用（形象生成、记忆整理）的 `session_id` 是 NULL：按它单键 `GROUP BY` 会把不同功能并成「（无会话）」一行；明细拿空串拼 `/session/` 直接 404。合成键要带 `user_id`（全平台视图不能并人）→ 跑 `test_usage_orphan.py` |
-| 改 MCP 接入 | `agent/mcp_client.py` / `mcp_stdio.py` + `server/mcp_*` + `routes/mcp.py` + `js/16-mcp-panel.js` | 远程 HTTP 与本地 stdio 两条路分开验；stdio 仅管理员可配置、在主进程起子进程，不进沙箱 → 跑 `test_mcp_*` |
+| 改 MCP 接入 | `agent/mcp_client.py` / `mcp_stdio.py` + `server/mcp/` + `routes/mcp.py` + `js/16-mcp-panel.js` | 远程 HTTP 与本地 stdio 两条路分开验；stdio 仅管理员可配置、在主进程起子进程，不进沙箱 → 跑 `test_mcp_*` |
 | 改朗读 | `js/17-tts.js` / `20-tts-settings.js` | `speechSynthesis` 是全局单例，切换会话、发消息、重生成都要 `ttsStop()`；音色名以真实浏览器读回值为准，别照系统命令猜 → 跑 `test_tts.py` / `test_tts_settings.py` |
 | 改状态栏统计 | `server/context_usage.py` + `js/18-context-usage.js` / `19-token-usage.js` | 上下文未设上限时只写「未设上限」，不编造百分比；压缩原文与压缩版同事务写，归档失败就不压缩 → 跑 `test_context_usage.py` / `test_status_chips.py` |
 | 改对话工具表 | `server/main.py` 的注册处 + `agent/tools.py::classify_skill_risk` | 运维类工具只保留函数、不注册给对话；测试名单必须从注册项反推，不能从 `def diag_*` 反推 → 跑 `test_diag_tool_gate.py` / `test_prompt_tools.py` |
 | 改用户产出目录 | `server/database.py::_output_root()` / `_create_user_directories()` | 生产库在 `data/` 时用项目根，临时库用临时目录旁的目录。测试造用户不要往项目 `document_output` 建目录 → 跑 `test_dual_id.py` |
 | 改登录页视觉 / 开场动画 | `login.html` 页内样式 + `js/login-intro.js` | 画布在 `#backdrop` 不在 `#intro`；飞行中的元素禁用 `will-change: transform`；没有回归脚本，靠 CDP 抓帧验（见 ARCHITECTURE 5.44） |
+
+### 4.3 多文件服务的归集
+
+同一类服务一旦超过 2 个模块（例如 MCP 的存储 / 解析 / 清单 / 诊断 / 注册），
+不要再在 `server/` 根下平铺 `mcp_xxx.py`，统一归到 `server/<service>/` 包：
+
+```
+server/mcp/
+  store.py
+  config_parse.py
+  config_file.py
+  yaml_config.py
+  hub.py
+  diagnose.py
+  tools.py
+  agent_tools.py
+server/routes/mcp.py     ← HTTP 入口仍单独放 routes，不塞进领域包
+```
+
+- 入口路由保持 `server/routes/<service>.py`，领域逻辑放 `server/<service>/`，和 `server/chat/` 一致。
+- 包内用绝对导入 `from server.<service>.<module> import ...`，不要依赖 `from server import <service>_xxx` 的旧平铺路径。
+- `__init__.py` 只做包标记，不 import 子模块，避免循环导入。
+- 移动模块时同步更新：所有 import、`tests/` 里的直接路径、`docs/` 目录树、`AGENTS.md`；
+- 一个模块能说清的小功能不要为了“整齐”硬拆包；3 个以上再归集。
+
+已按这个规则归集的现成例子：
+
+```text
+server/chat/        对话主循环（ReAct / 上下文 / 事件）
+server/mcp/         MCP 存储、解析、清单、诊断、工具注册
+server/stores/      用量 / 记忆 / 模型 / 形象 / 审批 / 信任 / KV
+server/net/         出口代理 / 应用白名单 / 应用代理
+```
+
+`server/` 根只留入口、公共模型和单个职责的模块；同类第 3 个文件出现时就该建包。
 
 ## 5. 架构约束
 
@@ -125,31 +180,49 @@ server/                 Web 层
   database.py           SQLite 访问层（表操作唯一入口）
   models.py             请求/响应模型
   agent_audit.py        执行审计
-  approval_store.py     审批状态机（按 session 隔离）
-  trust_store.py        信任模式（request / full）
-  kv.py                 上述两者的共享后端（内存 / Redis）
-  usage_store.py        Token 用量
-  memory_store.py       长期记忆
-  model_store.py        供应商与模型池
+  stores/               持久化与状态存储（多文件归集）
+    approval.py          审批状态机（按 session 隔离）
+    trust.py             访问范围（read / workspace / full，DB 持久化）
+    skill_trust.py       按 Skill 版本/哈希的信任
+    kv.py                审批/信任的共享后端（内存 / Redis）
+    usage.py             Token 用量
+    memory.py            长期记忆
+    model.py             供应商与模型池
+    avatar.py            user_avatar 表（每人一份形象，覆盖内置 chat）
   search_client.py      搜索与抓取客户端
   search_runtime.py     搜索缓存与计数
+  browser_manager.py     每用户 Chrome / CDP 页面
+  browser_live.py        CDP screencast / 鼠标键盘 / 上传 / 下载
+  terminal_manager.py    PTY 终端、多标签、Docker 沙箱
+  terminal_policy.py      终端命令风险分级
+  net/                  出网与代理（多文件归集）
+    egress_proxy.py       本机 HTTP/CONNECT 出口代理（认证/配额/审计）
+    app_network.py        应用域名白名单与密钥作用域
+    app_proxy.py          应用 HTTP / 流式 / WebSocket 代理
   user_tools.py         用户技能脚本注册为工具
   context_usage.py      上下文占用统计（请求级快照，不落库）
   avatar_spec.py        形象定义的结构 / 规模 / 越界校验 + 官方设计提示词读取
-  avatar_store.py       user_avatar 表（每人一份形象，覆盖内置 chat）
-  mcp_store.py          mcp_servers（平台目录）+ user_mcp_servers（开关、凭据、请求头，按人）
-  mcp_config_parse.py   解析各家客户端的配置文本（只解析不落库，凭据明文不出服务端）
-  mcp_config_file.py    配置清单：渲染成整份 JSON + 存回来时对账（条目全量、字段部分）
-  mcp_tools.py          MCP 工具注册为工具（前缀隔离 / 风险分级 / 定义指纹热更新）
-  mcp_agent_tools.py    给 agent 的三件套：mcp_list / mcp_probe / mcp_add（加但不开）
+  mcp/                  MCP 服务（多文件归集，同 chat/）
+    store.py             mcp_servers（平台目录）+ user_mcp_servers（开关、凭据、请求头，按人）
+    config_parse.py      解析各家客户端的配置文本（只解析不落库，凭据明文不出服务端）
+    config_file.py       配置清单：渲染成整份 JSON + 存回来时对账（条目全量、字段部分）
+    yaml_config.py       YAML 清单导入/导出
+    hub.py               应用内 MCP 服务目录
+    diagnose.py          连通性/401/地址错误的环境归类
+    tools.py             MCP 工具注册（前缀隔离 / 风险分级 / 定义指纹热更新）
+    agent_tools.py       给 agent 的三件套：mcp_list / mcp_probe / mcp_add（加但不开）
   cleanup_scheduler.py  后台清理
   _restart_helper.py    自重启辅助进程
   prompts/              随代码走的提示词（命名与用途对应，别散落在各路由里）
     avatar_design.md    形象生成提示词（上游 skills/generate-avatar 原文）
-  routes/               auth / chat / config / models / files / sessions / skills /
-                        skill_upload / upload / users / memory / approval / usage / audit /
+  skill_install.py      用户技能安装核心：zip 安全解压 + 结构校验 + 风险扫描 + 写库
+                        （上传与技能市场共用同一条信任边界，不要各写一份）
+  skill_hub.py          SkillHub 广场客户端：检索 / 详情 / 图标代理 / 下载 / 安装
+  routes/               auth / chat / config / models / files / sessions / workspaces / skills /
+                        skill_upload / skill_hub / upload / users / memory / approval / usage / audit /
                         weather（登录页天气背景，公开端点）/ avatar（形象读写与生成）/
-                        mcp（MCP 服务目录、开关、凭据、测试连通、贴配置解析与导入）
+                        mcp（MCP 服务目录、开关、凭据、测试连通、贴配置解析与导入）/
+                        skill_trust（能力清单、版本信任、按 Skill 的 manifest 编辑）
 
 static/
   index.html            主界面
@@ -176,12 +249,48 @@ static/
   vendor/open-bot-avatar/
                         形象引擎 IIFE 产物（open-bot-avatar.min.js + NOTICE + LICENSE）
 
-scripts/                运维脚本 + 回归测试
+deploy/                 Dockerfile（terminal / skill sandbox）
+scripts/                运维脚本（部署 / 迁移 / 清理）
+tests/                  回归测试 / 静态门禁 / 评测集 / Excel 报告（本地，不入库）
 data/                   运行时数据（不提交）
 document_output/        用户产出（按 public_id 隔离，不提交）
 tool_sandbox/           沙箱 venv（不提交）
 logs/                   日志（不提交）
 ```
+
+### 工作区与 session（v3：工作区是独立实体）
+
+```
+workspaces(id, user_id, name, kind, created_at, updated_at, archived)   # DB 实体
+sessions.workspace_id                                             # 会话挂到工作区
+
+document_output/{public_id}/workspaces/{workspace_id}/
+  workspace.json   工作区元信息（workspace_id / id / name / created_at）
+  apps/{app}/      HTML/CSS/JS 应用；同一应用的资源必须同目录
+  files/           文档、表格、数据
+  uploads/         用户上传的图片/附件（模型可见，路径 uploads/xxx）
+  word_output/ ... 各 save_* 脚本的既有子目录
+document_output/{public_id}/workspaces/{session_id} -> {workspace_id}
+                  共享工作区的会话别名（符号链接；只摘链接，不删目标）
+sessions/{session_id}/artifacts/   ← v1 老布局，读取/同名覆盖兼容（不新增）
+```
+
+- 存量迁移**零文件移动**：老会话的 `workspace_id = session.id`，原目录直接成为工作区；
+  `workspaces` 表和 `sessions.workspace_id` 由 `init_db()` 幂等回填。
+- `workspaces.kind` 分 `single`（单会话隐藏工作区，侧栏单列表）与 `project`（项目工作区，
+  侧栏工作区树）；老库工作区回填为 `single`，`/api/workspaces` 新建为 `project`。
+  单会话删除时若没有其他会话，连带清理隐藏工作区与目录；项目工作区不随会话删除。
+- 新会话可以带 `workspace_id` 挂到已有工作区；首会话用同名真实目录，后续会话建
+  `workspaces/{sid} -> workspaces/{wid}` 符号链接。沙箱/终端/文件 API 暂时仍按
+  session 工作区路径访问，通过链接看到同一份文件，避免大范围改路径参数。
+- **删除 session 不删工作区**：只删消息、审批、终端/浏览器资源、v1 抽屉和共享链接；
+  工作区目录保留到显式删除。**删除工作区**默认要求没有会话；`force=true` 才连带删
+  会话消息，文件清理限定在本用户 `document_output` 边界内。
+- 扫描同时看工作区（canonical）和 v1 artifacts；文件库带 `workspace_id`，预览按
+  `workspace_id` 查询，不按 session 重名。
+- 第三方前端依赖只走本地 `static/app-vendor/manifest.json`（chart.js / three / echarts），
+  由 `use_vendor` 复制到 `apps/{app}/vendor/`；HTML 用 `./vendor/...` 相对路径，禁止 CDN 外链。
+  `vendor/` 与 `deps.json` 不计入产出文件/文件库。
 
 ### 约束
 
@@ -191,10 +300,10 @@ logs/                   日志（不提交）
 - 路由：登录页 `/static/login.html`，主页 `/static/index.html`，API 前缀 `/api/`
 - **状态持久化**：推理强度（`off`/`low`/`high`/`max`）存 `localStorage` 且同步到服务端 `model_configs.thinking_mode`，两端须一致；温度策略仅存服务端，前端不缓存。`max` 只有支持它的模型才真正生效（DeepSeek 的 `reasoning_effort` 支持 `max`），其余由 `model_gateway` 按 `cap.max_effort` 落回 `high`，不透传非法值
 - **并发切换**：`switchSession` 用 `_switchLock` + `_switchSeqId` 防并发混乱，`deleteSession` 用 `_deleteLock`
-- **消息字段兼容**：`search`/`thought`/`tools` 均为可选字段，新增时保持向后兼容；`renderHistoryMessage()` 通过 `hasMeta` 判断是否用三段式布局
+- **消息字段兼容**：`search`/`thought`/`thought_steps`/`tools` 均为可选字段，新增时保持向后兼容；`renderHistoryMessage()` 通过 `hasMeta` 判断是否用三段式布局。`thought_steps` + `tools.iteration` 还原 ReAct 分组，老消息自动退回紧凑摘要
 - **并发三层**：单批线程数 → 单用户额度 → 全局额度，越往外越紧。工具按资源成本分**快 / 网络 / 重**三池，未登记工具默认进重池（漏登记只会限得更紧，不会失控）。满额是排队 + 超时，不是绕过
 - **登录页只有一块背景：`#backdrop` 上的常驻银河**：`login-intro.js` 把星场、银河、流星三个 canvas 画在 `#backdrop`（`position: fixed`，底色 `#070b12`）。开场演完只移除遮罩层 `#intro`，画布留在原地继续旋转——开场动画与之后的画面是同一块画布，不要为「进入后的背景」再画一遍。`#intro` 必须保持透明，它一旦自带底色，银河就被盖住了
-- **天气只喂左上角文字，不再参与背景合成**：`weather.py`（IP→城市→WMO 代码→九档天象，永不抛 500）→ `weather-bg.js` 的 `start({onUpdate})` → `scene-meta` 两行。`applyScene()` 仍往 `:root` 写 `--scene-*`，`weather-fx.js`、`weather-video-manifest.js`、`static/video/`（约 24MB）与 `scripts/build_weather_video.py` 也都还在，但 `login.html` 已没有 `#scene-video` / `#scene-precip` 与四层色罩——`syncVideo()` 恒返回 null、`bgKey` 恒 null、`sceneLuma` 恒 145，`scene-dark` 由 `<body>` 写死兜住。**改这段视觉代码不会有可见效果**。要恢复就先把这个 DOM 放回去，再按 `clipGain()` 做亮度归一（六段原生亮度差三倍：雪 171 / 多云 121 / 夜 29，不归一则换天象时整页亮度跳一截），素材保持 2560×1440（更低要浏览器运行时放大，只显得糊）
+- **天气只喂左上角文字，不再参与背景合成**：`weather.py`（IP→城市→WMO 代码→九档天象，永不抛 500）→ `weather-bg.js` 的 `start({onUpdate})` → `scene-meta` 两行。`applyScene()` 仍往 `:root` 写 `--scene-*`，`weather-fx.js`、`weather-video-manifest.js`、`static/video/`（约 24MB）与 `tools/build_weather_video.py` 也都还在，但 `login.html` 已没有 `#scene-video` / `#scene-precip` 与四层色罩——`syncVideo()` 恒返回 null、`bgKey` 恒 null、`sceneLuma` 恒 145，`scene-dark` 由 `<body>` 写死兜住。**改这段视觉代码不会有可见效果**。要恢复就先把这个 DOM 放回去，再按 `clipGain()` 做亮度归一（六段原生亮度差三倍：雪 171 / 多云 121 / 夜 29，不归一则换天象时整页亮度跳一截），素材保持 2560×1440（更低要浏览器运行时放大，只显得糊）
 - **左上角信息块（定位 · 天象 / 日期 · 时间）是独立 DOM**：上行「在哪、外面什么样」，下行「什么时候」——四段挤一行会变成一串等权重的字。四条口径：①城市中文名靠 `ipwho.is?lang=zh-CN`，不带参数返回的是 "Nanchang"，别自己维护拼音表；②时钟与日期共用 `localParts()`，各算一次跨零点会一行今天一行昨天；优先用接口的 `utc_offset`，但 `offline` 时它是 `0`，必须判 `timezone` 非空才用；③`.scene-meta [hidden] { display: none }` 必须显式写——作者样式会覆盖 UA 的 `[hidden]`，症状是「写了 hidden 照样显示」；④天象图标与中文名同在 `weather-bg.js`（`SKY_ICON` / `SKY_LABEL`），测试按 `SKIES` 反查两份名单，漏一个就红
 - **内网/本机访问时 IP 定位不生效**：`_is_routable()` 对私有地址直接返回 False，城市固定回落 `WEATHER_FALLBACK_CITY`（默认北京）。本地预览想看真实数据就设 `WEATHER_FALLBACK_CITY=宜春`，或从公网 IP 访问
 - **天气源必须是两个，且顺序会自己调**：`api.open-meteo.com` 在国内经常 TLS 握手超时（同机同分钟，一次 1.2s 通、下一次 12s 无响应），只有一个源时它一抖整块就 `offline`——用户看到的是「定位和天气都没了」。备用 `wttr.in` 同样免 key，失败后 10 分钟内排到后面，回来自动换回。两条必须记住：①**wttr 用 WWO 代码表**（113 晴 / 116 多云 / 119 阴），与 WMO 区间完全错开，拿错表不报错、只把晴天显示成「阴」，所以 `_WWO_TO_SKY` 与 `_WMO_TO_SKY` 是两张独立的表；②**wttr 不返回 `is_day`**，按日出日落 + 定位带回来的时区偏移算，`_resolve_location()` 要顺手带上 `tz` / `tz_offset`
@@ -216,7 +325,9 @@ logs/                   日志（不提交）
 
 1. **双 ID**：DB 整数外键、沙箱 venv 目录、trust owner 用 `db_id`；JWT、前端、文件路径用 `public_id`。传错静默返回空
 2. **沙箱里删危险函数 ≠ 安全**：`os.open` 删了 `tempfile` 就瘫，pandas/PIL/openpyxl 全废。要换成带同样校验的包装；`_safe_import` 钩子每次 `import os` 都会重删一遍，必须把受控版本装回去
-3. **上传技能是 DB-only**（`source='uploaded'`）：磁盘为真相源的对账必须跳过它，否则启动对账会删光用户上传的技能
+3. **上传/市场安装是 DB-only**（`source='uploaded'` / `'hub'`）：磁盘为真相源的对账必须跳过它们，否则启动对账会删光用户技能；新增 DB-only 来源要加进 `skill_sync._DB_ONLY_SOURCES`。技能市场与上传共用 `server/skill_install.py`，广场只负责「取字节」
+
+**补充：技能定义与 MCP 配置都是「宽容解析」。** 技能 frontmatter 走 `agent/skill_frontmatter.py`（YAML 优先、逐行兜底，认 `name`/`slug`/`title`、`description`/`summary`/`desc`、`metadata:` 嵌套），目录布局支持 4 层；MCP 配置走 `server/mcp/config_parse.py`，JSON / YAML / TOML 都认，容器支持 `mcpServers`/`servers`/`mcp.servers`/`context_servers`。放宽的是**输入形态**，不是安全边界：解压限额、扩展名白名单、风险扫描、凭据不出服务端不能跟着放宽。
 4. **SSE 事件名与请求体字段前后端必须同时改**：不一致不报错、只静默失效
 5. **字面路径路由排在参数化路径之前**
 6. **前端无模块系统**：顶层符号唯一，`12-theme-init.js` 最后加载。`$` 是 querySelector 语义，必须带 `#`/`.`
@@ -232,8 +343,8 @@ logs/                   日志（不提交）
 | 文件与消息格式 | 5.1 文档输出隔离 · 5.2 文件预览 · 5.3 消息存储 · 5.4 前端四段式布局 |
 | 账号与鉴权 | 5.5 密码与 DB 管理 · 5.18 安全基线 |
 | 日志 | 5.6 日志系统 |
-| 沙箱与审批 | 5.7 用户沙箱隔离 · 5.11 审批与权限模式 · 5.14 自伤型工具隔离 · 5.26 沙箱兼容性 |
-| 技能系统 | 5.8 双仓库 · 5.13 磁盘为真相源 · 5.15 软删除与保留期 · 5.21 用户自助上传 |
+| 沙箱与审批 | 5.7 用户沙箱隔离 · 5.11 审批与访问范围 · 5.14 自伤型工具隔离 · 5.26 沙箱兼容性 · [SANDBOX.md](docs/SANDBOX.md) |
+| 技能系统 | 5.8 双仓库 · 5.13 磁盘为真相源 · 5.15 软删除与保留期 · 5.21 用户自助上传 · 5.54 技能市场与 DB-only 来源 |
 | 模型与用量 | 5.16 全局/个人配置隔离 · 5.19 用量双轨 · 5.20 记账时机 · 5.24 中断对账 · 5.36 出网代理陷阱 |
 | 上下文与多模态 | 5.17 图片支持 · 5.22 图片只发本轮 + 文档按需注入 |
 | 循环与编排 | 5.23 循环防护判据 |
@@ -242,6 +353,11 @@ logs/                   日志（不提交）
 | 记忆 | 5.30 记忆是第三份用户数据 · 5.32 段注册表 + 条目存储 · 5.33 进化通道 |
 | 存储 | 5.31 数据库连接线程共享，用完不许关 |
 | 形象 | 5.35 每人一份的几何描述（结构校验 / 生成关思考 / 执行态悬浮） |
+| 浏览器 / 终端 | 5.45 浏览器隔离与实时交互 · 5.46 PTY 终端、多标签与 Docker |
+| 出口 / 应用联网 | 5.47 出口代理认证、配额、审计 · 5.48 应用联网与三类代理入口 |
+| 模型 / 续跑 | 5.49 全局模型与用户模型解析 · 5.50 人工操作正文模式与历史兼容 |
+| 访问 / 依赖 | 5.53 只读 / 工作区内修改 / 完全权限 · 5.52 生成应用只用工作区 vendor |
+| 任务与预览 | 5.55 任务注册表的延迟清理 · 5.56 预览不跨会话切走 |
 
 ## 6. NEVER 规则
 
@@ -253,13 +369,13 @@ logs/                   日志（不提交）
 6. 修改 `agent/skills/` 中已有技能的 `name` 字段 —— 会破坏已有会话的工具调用记录
 7. 在前端引入 npm 依赖或构建工具
 8. 在生产代码中保留 `print()` —— 用 `agent.logger` 的 `get_logger()`
-9. 修改 `document_output/` 的目录结构或命名规则 —— 沙箱路径替换、文件 API、前端渲染均依赖 `{public_id}/{type_output}/`
-10. 修改 `agent/skills/` 中系统技能的脚本 —— 用户技能必须放 `agent/skills/user/{db_id}/`
+9. 随意修改 `document_output/` 的布局 —— 沙箱路径替换、文件 API、前端渲染都依赖它。v3 口径是 `document_output/{public_id}/workspaces/{workspace_id}/`（`apps/`、`files/` 及 `save_*` 的 `*_output/`）；共享 session 用 `workspaces/{session_id}` 符号链接别名；v1 `sessions/{sid}/artifacts/` 只读/同名覆盖兼容，不要在这里新增产出
+10. 把用户需求写成系统技能脚本 —— 用户技能必须放 `agent/skills/user/{db_id}/`；平台自身工具升级（如 `document` 技能新增 `read_text`）不受此限，但改 `name` 仍按第 6 条
 11. 移除 `chat.py` 的 `MAX_MESSAGE_LENGTH`（10000）或 `sessions.py` 的 `MAX_TITLE_LENGTH`（200）
 12. 移除 `chat_stream` 的 `get_session()` 存在性检查
 13. 移除 `.session-messages` 的 `display: flex; flex-direction: column` —— 用户消息右对齐依赖它
 14. 让 `_classify_skill_risk()` 对用户自建技能返回 `require_approval=False`
-15. 移除 `approval_store.py` / `trust_store.py` 中的 `session_id` 归属校验
+15. 移除 `server/stores/approval.py` / `server/stores/trust.py` 中的 `session_id` 归属校验
 
 ## 7. 测试
 
@@ -267,7 +383,7 @@ logs/                   日志（不提交）
 
 公开仓只带运行与升级所需的 5 个脚本：`deploy.sh`、`build_sandbox_venv.py`、`migrate_public_id.py`、`migrate_timezone.py`、`clean_orphans.py`。
 
-本文其它位置出现的 `python3 scripts/xxx.py`（`run_tests` / `check_*` / `test_*` / `eval_*`）是维护者自用命令，公开仓不含这些文件。
+回归测试、静态门禁、评测集与 Excel 报告在维护者的 `tests/` 目录，不随公开仓分发；本文出现的 `python3 tests/xxx.py` 也是维护者自用命令。
 
 ## 8. 提交约定
 

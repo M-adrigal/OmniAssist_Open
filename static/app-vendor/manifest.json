@@ -1,0 +1,40 @@
+{
+  "libraries": [
+    {
+      "name": "chart.js",
+      "version": "4.4.3",
+      "entry": "chart.js/4.4.3/chart.umd.min.js",
+      "file": "chart.umd.min.js",
+      "kind": "script",
+      "license": "MIT",
+      "license_file": "chart.js/4.4.3/LICENSE.txt",
+      "sha256": "d46d97a1fd022c5fb29fa2f45ebcbc32202d73aeebf076ce5f7248f5498fc7d7",
+      "size": 205637,
+      "label": "Chart.js"
+    },
+    {
+      "name": "three",
+      "version": "0.160.0",
+      "entry": "three/0.160.0/three.min.js",
+      "file": "three.min.js",
+      "kind": "script",
+      "license": "MIT",
+      "license_file": "three/0.160.0/LICENSE.txt",
+      "sha256": "bb2fde4141b8cc63ee72e0855f23279607619bdf598044818d6726706ea5a9a6",
+      "size": 679047,
+      "label": "three.js"
+    },
+    {
+      "name": "echarts",
+      "version": "5.6.0",
+      "entry": "echarts/5.6.0/echarts.min.js",
+      "file": "echarts.min.js",
+      "kind": "script",
+      "license": "Apache-2.0",
+      "license_file": "echarts/5.6.0/LICENSE.txt",
+      "sha256": "e84270bd0cd5bdf60fefc26d00c2a391cb2e81f4d26a7a9ee16185a54773a3cf",
+      "size": 1030855,
+      "label": "Apache ECharts"
+    }
+  ]
+}

@@ -190,6 +190,58 @@ document.addEventListener('keydown', function (e) {
   if (e.key === 'Escape') closeImageLightbox();
 });
 
+function humanActionIsExternal(text) {
+  // 方案二选一 / 路线 A/B / 安装依赖不是外部操作，不生成操作卡。
+  return !/二选一|路线\s*[AB]|方案\s*[AB]|npm\s+(?:pack|install)|安装依赖|下载后/i.test(text || '');
+}
+
+function humanActionHtml(text) {
+  if (!humanActionIsExternal(text)) return '';
+  return `<div class="human-action-card">
+    <div class="human-action-head"><span class="human-action-icon">👤</span>
+      <span>需要你操作</span></div>
+    <div class="human-action-text">${renderContent(String(text || '').replace(/^\s*\*\*\s*/, ''))}</div>
+    <div class="human-action-foot">
+      <button type="button" class="btn-sm btn-accent human-action-done">我已完成</button>
+      <button type="button" class="btn-sm human-action-continue">继续执行</button>
+      <span class="human-action-status"></span>
+    </div>
+  </div>`;
+}
+
+function bindHumanActionCard(card) {
+  if (!card || card.dataset.bound) return;
+  card.dataset.bound = '1';
+  const btn = card.querySelector('.human-action-done');
+  if (btn) btn.addEventListener('click', () => {
+    card.classList.add('is-done');
+    const st = card.querySelector('.human-action-status');
+    if (st) st.textContent = '已标记完成';
+    btn.disabled = true;
+    if (typeof showToast === 'function') showToast('已标记为完成，可以继续对话', 'success');
+  });
+  const cont = card.querySelector('.human-action-continue');
+  if (cont) cont.addEventListener('click', async () => {
+    const sid = state.currentSessionId;
+    if (!sid) return;
+    cont.disabled = true;
+    try {
+      const res = await fetch(`/api/chat/human-resume/${encodeURIComponent(sid)}`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || '继续失败');
+      state.taskStatuses[sid] = { status: 'running', user_message: '', hidden: true };
+      if (typeof subscribeToTask === 'function') subscribeToTask(sid);
+      card.classList.add('is-done');
+      const st = card.querySelector('.human-action-status');
+      if (st) st.textContent = '已继续执行';
+      if (typeof showToast === 'function') showToast('已继续执行', 'success');
+    } catch (e) {
+      cont.disabled = false;
+      if (typeof showToast === 'function') showToast('继续失败: ' + (e.message || e), 'error');
+    }
+  });
+}
+
 function renderAttachmentChips(files) {
   if (!files || !files.length) return '';
   const tags = files.map(f => {
@@ -221,6 +273,23 @@ function renderAttachmentChips(files) {
   return tags ? `<div class="msg-attachments">${tags}</div>` : '';
 }
 
+/** 助手生成/截图的图片：气泡内直接显示，点击走现有 lightbox。 */
+function assistantImagesHtml(images) {
+  const list = (images || []).filter(x => x && x.path);
+  if (!list.length) return '';
+  return `<div class="assistant-image-grid">${list.map(x => {
+    const name = x.name || x.filename || '图片';
+    const src = `/api/files/download?path=${encodeURIComponent(x.path)}&inline=true`;
+    return `<figure class="assistant-image">
+      <a class="msg-attach-thumb" href="${escapeAttr(src)}" title="${escapeAttr(name)}（点击查看原图）">
+        <img class="msg-attach-img" src="${escapeAttr(src)}" alt="${escapeAttr(name)}"
+             data-name="${escapeAttr(name)}" loading="lazy">
+      </a>
+      <figcaption>${escapeHtml(name)}${x.width && x.height ? ` · ${x.width}×${x.height}` : ''}</figcaption>
+    </figure>`;
+  }).join('')}</div>`;
+}
+
 function appendMessage(role, content, attachments, targetContainer) {
   const container = targetContainer || getActiveContainer().element;
   const welcome = container.querySelector('.welcome-message');
@@ -228,6 +297,8 @@ function appendMessage(role, content, attachments, targetContainer) {
 
   const div = document.createElement('div');
   div.className = `message ${role}`;
+  // 重连任务时用来判断这条用户消息是否已经在历史里，避免刷新后补出第二条。
+  if (role === 'user') div.dataset.rawMessage = content || '';
   const attachHtml = renderAttachmentChips(attachments);
   div.innerHTML = `
     <div class="avatar">${role === 'user' ? 'U' : 'AI'}</div>
@@ -262,14 +333,20 @@ function renderHistoryMessage(m, targetContainer) {
   const content = typeof m === 'string' ? m : (m.content || '');
   const compressedMeta = (m && m.compressed_metadata) || null;
   const thought = (m && m.thought) || '';
-  const showThought = !!thought;
+  const thoughtSteps = (m && m.thought_steps) || null;
   const tools = (m && m.tools) || null;
   const search = (m && m.search) || null;
-  const hasMeta = showThought || (tools && tools.length > 0) || search;
+  const images = (m && m.images) || [];
+  const humanAction = '';  // 不再渲染 human_action 卡片，旧消息也按普通正文显示
+  // 新消息带 thought_steps / tools.iteration，能还原 ReAct 的「第 N 步」；
+  // 老消息两样都没有，退回原来的紧凑摘要。
+  const hasIteration = !!(tools && tools.some(t => Number(t.iteration) > 0));
+  const hasTrace = !!thought || !!(thoughtSteps && thoughtSteps.length) || hasIteration;
+  const hasMeta = hasTrace || (tools && tools.length > 0) || search || images.length > 0;
 
   if (role === 'assistant') {
     console.log('[renderHistoryMessage]', {
-      hasThought: showThought,
+      hasThought: !!thought,
       thoughtLen: thought.length,
       hasTools: !!(tools && tools.length > 0),
       toolsCount: tools ? tools.length : 0,
@@ -298,7 +375,11 @@ function renderHistoryMessage(m, targetContainer) {
   }
 
   if (!hasMeta) {
-    appendMessage(role, content, null, container);
+    const simpleEl = appendMessage(role, content, null, container);
+    // 没有思考/工具元数据的普通回答，同样要还原「参考了 N 条记忆」
+    if (m && m.memory && typeof mountMemoryTrace === 'function') {
+      try { mountMemoryTrace(simpleEl.querySelector('.message-body'), m.memory); } catch (e) {}
+    }
     return;
   }
 
@@ -310,15 +391,17 @@ function renderHistoryMessage(m, targetContainer) {
   div.innerHTML = `
     <div class="avatar">AI</div>
     <div class="message-body">
-      ${showThought ? `
+      ${hasTrace ? `
         <div class="think-area">
           <div class="think-header">
-            <span class="think-status">思考过程</span>
-            <span class="think-time"></span>
+            <span class="think-status">${tools && tools.length > 0 ? '执行过程' : '思考过程'}</span>
+            <span class="think-time">${tools && tools.length > 0 ? tools.length + ' 次工具调用' : ''}</span>
             <span class="think-toggle">▸</span>
           </div>
           <div class="think-content collapsed">
-            ${thought.split('\n').filter(l => l.trim()).map(l => `<div class="think-line">${escapeHtml(l)}</div>`).join('')}
+            <div class="think-steps">${typeof renderReactTraceHtml === 'function' && (hasIteration || (thoughtSteps && thoughtSteps.length))
+              ? renderReactTraceHtml(thoughtSteps || (thought ? [thought] : []), tools || [])
+              : (typeof renderCompactThinkRows === 'function' ? renderCompactThinkRows(thought, tools || []) : '')}</div>
           </div>
         </div>
       ` : ''}
@@ -338,7 +421,7 @@ function renderHistoryMessage(m, targetContainer) {
           </div>
         </div>
       ` : ''}
-      ${tools && tools.length > 0 ? `
+      ${tools && tools.length > 0 && !hasTrace ? `
         <div class="tool-summary">
           <div class="tool-summary-header">
             <span class="tool-summary-title">工具调用 (${tools.length} 个)${tools.filter(t => t.error).length > 0 ? ` <span class="tool-error-badge">${tools.filter(t => t.error).length} 个错误</span>` : ''}</span>
@@ -353,7 +436,9 @@ function renderHistoryMessage(m, targetContainer) {
                 </div>
                 <div class="tool-item-args">
                   <span class="tool-item-label">参数：</span>
-                  <code>${escapeHtml(JSON.stringify(t.arguments, null, 2))}</code>
+                  <code>${escapeHtml(typeof thinkToolArgsSummary === 'function'
+                    ? thinkToolArgsSummary(t.arguments || {})
+                    : JSON.stringify(t.arguments || {}).slice(0, 160))}</code>
                 </div>
                 <div class="tool-item-result">
                   <span class="tool-item-label">结果：</span>
@@ -366,16 +451,36 @@ function renderHistoryMessage(m, targetContainer) {
         </div>
       ` : ''}
       <div class="answer-area">${renderContent(content)}</div>
+      ${humanAction ? humanActionHtml(humanAction) : ''}
+      <div class="assistant-images hidden"></div>
       <div class="output-files hidden"></div>
-      ${content ? MSG_ACTIONS_HTML : ''}
+      ${(content || images.length) ? MSG_ACTIONS_HTML : ''}
     </div>
   `;
   container.appendChild(div);
+  // 历史消息里的「参考了 N 条记忆」：与实时流共用同一个渲染函数
+  if (m && m.memory && typeof mountMemoryTrace === 'function') {
+    try { mountMemoryTrace(div.querySelector('.message-body'), m.memory); } catch (e) {}
+  }
   // 历史消息同样存原文，朗读提纯要用
   if (content) ttsRememberText(div, content);
   scrollToBottom();
   // 历史消息是逐条渲染的，每条都排一次刻度 —— scheduleMsgNavRefresh 合并到下一帧，不会 O(n²)
   scheduleMsgNavRefresh();
+
+  // 历史图片在气泡内恢复；和产出文件卡片分开渲染，避免同一张图出现两遍。
+  const histImages = images;
+  if (humanAction) {
+    const ha = div.querySelector('.human-action-card');
+    if (ha) bindHumanActionCard(ha);
+  }
+  if (histImages.length) {
+    const imgEl = div.querySelector('.assistant-images');
+    if (imgEl) {
+      imgEl.innerHTML = assistantImagesHtml(histImages);
+      imgEl.classList.remove('hidden');
+    }
+  }
 
   // 历史消息中若携带产出文件元数据，还原下载卡片并填充会话文件映射（刷新/重登录后可见）
   const histFiles = (m && m.files) || null;
@@ -420,7 +525,7 @@ function renderHistoryMessage(m, targetContainer) {
     });
   }
 
-  if (showThought) {
+  if (hasTrace) {
     const thinkHeader = div.querySelector('.think-header');
     const thinkContent = div.querySelector('.think-content');
     const thinkToggle = div.querySelector('.think-toggle');

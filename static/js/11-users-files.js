@@ -59,7 +59,9 @@ function openChangePassword() {
   $('#cp-old-password').value = '';
   $('#cp-new-password').value = '';
   $('#cp-confirm-password').value = '';
-  openModal('modal-change-password');
+  // 改密表单已搬进统一设置弹窗的「账号」面板；只开新弹窗，不开旧空壳
+  if (typeof openSettingsHub === 'function') openSettingsHub('password');
+  else openModal('modal-change-password');
 }
 
 async function savePassword() {

@@ -18,9 +18,26 @@ import json
 sys.path.insert(0, os.getcwd())
 
 
+def _sanitize(value):
+    """递归清理非法 Unicode 代理字符（模型输出/截断常带 unpaired surrogate）。"""
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, dict):
+        return {_sanitize(k): _sanitize(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_sanitize(v) for v in value)
+    return value
+
+
 def execute(filename: str, headers: str = "", rows: str = "", formatting: dict = None) -> str:
     from agent.skills.document.excel_formatter import create_excel_workbook
 
+    filename = _sanitize(str(filename or "表格"))
+    headers = _sanitize(headers or "")
+    rows = _sanitize(rows or "")
+    formatting = _sanitize(formatting)
     output_dir = os.path.join("document_output", "excel_output")
     os.makedirs(output_dir, exist_ok=True)
 

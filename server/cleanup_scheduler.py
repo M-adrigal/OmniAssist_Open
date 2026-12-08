@@ -73,6 +73,11 @@ class CleanupScheduler:
         try:
             from agent.skill_editor import cleanup_all_trashed_skills
             r = cleanup_all_trashed_skills(retention_days=TRASH_RETENTION_DAYS)
+            try:
+                from server.browser_manager import cleanup_idle
+                r["browsers_closed"] = cleanup_idle()
+            except Exception as e:
+                logger.debug(f"浏览器空闲回收跳过: {e}")
             self._last_result = r
             if r.get("removed"):
                 logger.info(f"清理过期技能备份 {r['removed']} 个 (涉及 {len(r.get('detail', []))} 个用户)")

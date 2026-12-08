@@ -10,7 +10,7 @@ from datetime import date, timedelta
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from server.routes.auth import get_current_user
-from server import usage_store
+from server.stores import usage as usage_store
 
 router = APIRouter(prefix="/api/usage", tags=["usage"])
 

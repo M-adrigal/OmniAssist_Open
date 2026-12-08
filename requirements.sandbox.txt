@@ -2,6 +2,8 @@
 # 由 scripts/build_sandbox_venv.py 按当前 Python 小版本分桶构建到
 # tool_sandbox/shared/pyX.Y/venv。各用户沙箱通过 PYTHONPATH 继承，无需重复安装。
 # 注意：此处只放「跨技能通用的重型依赖」，用户专属依赖仍由各技能声明后在用户 venv 内安装。
+# 沙箱路径：document_output/{public_id}/workspaces/{session_id}/；v1 sessions/*/artifacts 只读兼容。
+# 终端 Docker 镜像的 bash/python/curl/git 不在此文件，见 deploy/terminal*.Dockerfile。
 
 # 文档生成
 python-docx>=1.1.0
@@ -16,3 +18,6 @@ lxml>=4.9.0
 
 # 图片处理（含图 PDF/文档）
 Pillow>=10.0.0
+
+# API 技能常用（网络仍由 Skill 域名清单控制）
+requests>=2.31.0

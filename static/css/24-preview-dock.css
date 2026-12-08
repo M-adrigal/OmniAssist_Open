@@ -1,0 +1,696 @@
+/* 24-preview-dock.css
+ * 右侧文件预览坞：打开预览时聊天区收窄，右边让出一列网页预览位。
+ *
+ * 布局方式：预览坞是 #app 的 flex 子项（在 #chat-area 之后），
+ * 不浮在聊天区上、不靠 calc 猜宽度 —— #chat-area 本来就是 flex:1，
+ * 它会自己让出这一列。宽度用 clamp：窄屏不小于 360，宽屏不超过 720，
+ * 中间跟着视口走，避免 27 寸屏上预览区被拉成一片空白。
+ *
+ * 窄屏（≤900px）改成整屏覆盖：手机上没有「左右分栏」的空间，
+ * 硬分只会把正文压成一条竖线；覆盖层带自己的关闭按钮，退出一层即可。
+ */
+
+.preview-dock {
+  /* 关闭态先占 0 宽，由 .pd-open 过渡到 clamp() 宽度；不要直接用 display:none
+     切换，否则 flex 布局会瞬间跳变，看起来像“闪出来”。 */
+  flex: 0 0 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 0 solid var(--line-soft);
+  background: var(--bg-canvas);
+  overflow: hidden;
+  opacity: 0;
+  transform: translateX(12px);
+  pointer-events: none;
+  transition:
+    flex-basis 0.22s cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 0.18s ease,
+    transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-left-width 0.22s ease;
+  will-change: flex-basis, opacity, transform;
+}
+
+.preview-dock.pd-open {
+  flex-basis: var(--pd-width, clamp(360px, 38vw, 720px));
+  opacity: 1;
+  transform: translateX(0);
+  border-left-width: 1px;
+  pointer-events: auto;
+}
+
+/* 过渡结束后强制落到 0 宽。只靠 CSS transition 时，无头/低帧率环境下可能停在
+   中间宽度，而 .pd-open 已摘掉，表现为“看不见但仍占着半屏”。 */
+.preview-dock.pd-closed {
+  flex-basis: 0;
+  opacity: 0;
+  transform: translateX(12px);
+  border-left-width: 0;
+  pointer-events: none;
+  transition: none;
+}
+
+/* 过渡时长兜底：低帧率后台标签页里 flex-basis 可能停在中间值；到点后
+   把最终宽度钉死，正常浏览器此时早已过渡完成，不会看到跳变。 */
+.preview-dock.pd-open.pd-settled {
+  flex-basis: var(--pd-width, clamp(360px, 38vw, 720px));
+  opacity: 1;
+  transform: translateX(0);
+  border-left-width: 1px;
+  transition: none;
+}
+
+.preview-dock.hidden { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .preview-dock { transition-duration: 0.01ms; }
+}
+
+/* 顶栏：标签页 + 下载/关闭。标签多时横向滚动，不换行、不把顶栏撑高。 */
+.preview-dock-top {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--bg-secondary);
+}
+
+.preview-dock-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.preview-dock-tabs::-webkit-scrollbar { display: none; }
+
+.pd-tab {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 210px;
+  padding: 4px 7px 4px 9px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background var(--transition), color var(--transition), border-color var(--transition);
+}
+.pd-tab:hover { background: var(--bg-hover); color: var(--text-primary); }
+.pd-tab.active {
+  background: var(--bg-primary);
+  border-color: var(--line-soft);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
+}
+.dark .pd-tab.active { box-shadow: none; }
+
+.pd-tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pd-tab-close {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1;
+}
+.pd-tab-close:hover { background: var(--bg-hover); color: var(--danger); }
+
+.preview-dock-actions { flex: 0 0 auto; display: flex; gap: 2px; }
+
+.pd-icon-btn {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background var(--transition), color var(--transition);
+}
+.pd-icon-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+/* 内容区：所有预览类型都在这里撑满剩余高度并独立滚动。
+   文本/表格不整页滚，滚动条只出现在内容块里；iframe 直接吃满。 */
+.preview-dock-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  position: relative;
+  display: flex;
+}
+
+.preview-dock-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 12px 14px 14px;
+}
+
+/* 生成期间暂停 HTML 预览：正在跑 requestAnimationFrame 的页面（如 WebGL
+   游戏）会和 SSE 渲染抢主线程，表现为对话一边输出、右边一边卡。隐藏 iframe
+   让浏览器停止绘制它；生成结束后恢复同一份 DOM，游戏状态不丢。 */
+.preview-dock.pd-streaming .preview-dock-body iframe { display: none; }
+
+.pd-paused {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--bg-canvas);
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  text-align: center;
+}
+.pd-paused:not(.hidden) { display: flex; }
+
+.preview-dock-body .preview-code {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  margin: 0;
+}
+
+.preview-dock-body .preview-html-frame,
+.preview-dock-body .preview-pdf {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+}
+
+.preview-dock-body .preview-image-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+.preview-dock-body .preview-image { max-height: none; }
+
+.preview-dock-body .preview-csv-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.pd-state {
+  margin: auto;
+  padding: 24px;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  text-align: center;
+}
+.pd-state.pd-error { color: var(--danger); }
+
+.pd-retry {
+  margin-left: 6px;
+  padding: 2px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+.pd-retry:hover { color: var(--accent); border-color: var(--accent); }
+
+/* 窄屏：预览坞改为整屏覆盖，聊天区不再收窄（否则正文只剩一条竖线）。
+   阈值取 1100 而不是 900：1100 以下再扣掉 264 侧栏，聊天列会被压到 400 以内。
+   z-index 150 高于设置抽屉（100）与消息刻度（40），低于弹窗（200），
+   所以预览开着时点设置仍能正常弹在它上面。 */
+@media (max-width: 1100px) {
+  .preview-dock {
+    position: fixed;
+    inset: 0;
+    z-index: 150;
+    width: 100%;
+    border-left: none;
+    background: var(--bg-canvas);
+    transform: translateX(12px);
+  }
+  .preview-dock.pd-open { transform: translateX(0); }
+}
+
+/* 顶部右侧的工作区侧栏开关 */
+.sidepanel-toggle {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background var(--transition), color var(--transition);
+  margin-left: 4px;
+}
+.sidepanel-toggle:hover { background: var(--bg-hover); color: var(--text-primary); }
+.sidepanel-toggle.active { color: var(--accent); background: var(--bg-hover); }
+
+/* 全屏预览：盖住聊天区，左上角「返回」退出全屏（不是关闭文件） */
+.preview-dock.pd-fullscreen {
+  position: fixed;
+  inset: 0;
+  /* 必须盖住聊天工具栏的模型切换：.btn-model 是 196、.model-menu 是 190。
+     199 仍在 .modal(200) 之下，设置/确认弹窗还能正常弹在最上面。 */
+  z-index: 199;
+  width: 100%;
+  max-width: none;
+  border-left: none;
+  transform: none;
+  opacity: 1;
+  transition: opacity 0.18s ease;
+}
+/* 全屏关闭时不要瞬间消失：保持 fixed 淡出，JS 在过渡结束后再挂 .hidden */
+.preview-dock.pd-fullscreen:not(.pd-open) { opacity: 0; }
+
+.pd-back-btn {
+  height: 28px;
+  padding: 0 10px;
+  margin-right: 2px;
+  border: 1px solid var(--line-soft);
+  border-radius: 7px;
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.pd-back-btn:hover { color: var(--accent); border-color: var(--accent); }
+
+/* 没有打开标签时的「工作区文件」列表（右上角侧栏按钮默认落到这里） */
+.pd-workspace {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pd-ws-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 2px 8px;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+.pd-ws-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+}
+.pd-ws-file:hover { background: var(--bg-hover); }
+.pd-ws-file .pd-ws-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pd-ws-file .pd-ws-meta { flex: 0 0 auto; color: var(--text-muted); font-size: var(--fs-xs); }
+.pd-ws-empty { margin: auto; padding: 24px; color: var(--text-muted); font-size: var(--fs-sm); text-align: center; }
+
+/* ===== 右侧扩展区首页 ===== */
+.pd-home {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 22px;
+  padding: 24px 18px;
+  overflow: auto;
+}
+.pd-home-logo {
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
+  border: 2px solid var(--border);
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.9;
+}
+.pd-home-list {
+  width: min(560px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pd-home-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 16px 18px;
+  border: 1px solid var(--line-soft);
+  border-radius: 14px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background var(--transition), border-color var(--transition), transform var(--transition);
+}
+.pd-home-card:hover { background: var(--bg-hover); border-color: var(--border); transform: translateY(-1px); }
+.pd-home-icon {
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 21px;
+  color: var(--accent);
+  font-weight: 800;
+}
+.pd-home-copy { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.pd-home-copy b { font-size: var(--fs-lg); font-weight: 600; }
+.pd-home-copy small { font-size: var(--fs-sm); color: var(--text-muted); }
+.pd-home-shortcut { flex: 0 0 auto; font-size: var(--fs-sm); color: var(--text-muted); letter-spacing: 0.04em; }
+
+/* ===== 右侧扩展区：终端 / 浏览器 ===== */
+.pd-tool { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.pd-tool-head { display: flex; align-items: center; gap: 8px; padding-bottom: 4px; color: var(--text-primary); }
+.pd-tool-head strong { font-size: var(--fs-base); }
+.pd-tool-head > span { margin-left: auto; color: var(--text-muted); font-size: var(--fs-xs); }
+.pd-home-back {
+  width: 28px; height: 28px; border: 1px solid var(--line-soft); border-radius: 7px;
+  background: var(--bg-secondary); color: var(--text-secondary); cursor: pointer;
+}
+.pd-home-back:hover { color: var(--accent); border-color: var(--accent); }
+.pd-term-out, .pd-browser-text {
+  flex: 1 1 auto; min-height: 160px; max-height: none; overflow: auto;
+  margin: 0; padding: 12px; border: 1px solid var(--line-soft); border-radius: 10px;
+  background: #0d1117; color: #d8dee9;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.65;
+  white-space: pre-wrap; word-break: break-word;
+}
+.pd-term-form { display: flex; gap: 6px; align-items: center; }
+.pd-browser-form { display: flex; flex-direction: column; gap: 6px; }
+.pd-browser-url-row { display: flex; gap: 6px; align-items: center; }
+.pd-browser-actions { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+.pd-browser-action {
+  height: 26px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg-secondary); color: var(--text-secondary); font-size: var(--fs-xs);
+  cursor: pointer; white-space: nowrap;
+}
+.pd-browser-action:hover { color: var(--text-primary); border-color: var(--accent); }
+.pd-browser-sep { width: 1px; height: 16px; background: var(--line-soft); margin: 0 2px; }
+.pd-term-form input, .pd-browser-form input {
+  flex: 1 1 auto; min-width: 0; height: 34px; box-sizing: border-box;
+  border: 1px solid var(--border); border-radius: 8px; padding: 0 10px;
+  background: var(--bg-secondary); color: var(--text-primary); font-family: inherit; font-size: var(--fs-sm);
+}
+.pd-term-form input:focus, .pd-browser-form input:focus { outline: none; border-color: var(--accent); }
+.pd-tool-hint { margin: 0; color: var(--text-muted); font-size: var(--fs-xs); line-height: 1.5; }
+.pd-browser-image { width: 100%; max-height: 420px; object-fit: contain; border-radius: 8px; border: 1px solid var(--line-soft); background: var(--bg-secondary); }
+
+/* ===== 可交互浏览器 ===== */
+.pd-browser-live-wrap {
+  flex: 1 1 auto;
+  min-height: 220px;
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  overflow: auto;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: #fff;
+}
+#pd-browser-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  cursor: crosshair;
+  outline: none;
+  background: #fff;
+}
+#pd-browser-canvas:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pd-browser-status {
+  position: sticky;
+  left: 8px;
+  bottom: 8px;
+  align-self: flex-end;
+  margin: 0 8px 8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.68);
+  color: #fff;
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+  pointer-events: none;
+  max-width: calc(100% - 16px);
+}
+
+/* xterm 真终端 */
+.pd-term-xterm {
+  flex: 1 1 auto;
+  min-height: 260px;
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: #0d1117;
+  padding: 8px;
+}
+.pd-term-xterm .xterm { height: 100%; }
+.pd-term-xterm .xterm-viewport { background: #0d1117 !important; }
+.pd-term-status {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  min-height: 18px;
+}
+
+/* 终端多标签 */
+.pd-term-tabbar { display: flex; align-items: center; gap: 4px; margin: 4px 0 6px; overflow-x: auto; }
+.pd-term-tab { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto;
+  padding: 3px 8px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg-tertiary); color: var(--text-secondary); cursor: pointer; font-size: var(--fs-xs); }
+.pd-term-tab.active { border-color: var(--accent); color: var(--text-primary); }
+.pd-term-tab span { color: var(--text-muted); padding: 0 2px; }
+.pd-term-new { flex: 0 0 auto; width: 24px; height: 24px; border: 1px dashed var(--border);
+  border-radius: 6px; background: transparent; color: var(--text-secondary); cursor: pointer; }
+
+/* 左右分栏拖拽条：细线样式，5px 命中区，不做握把 */
+.preview-dock-resizer {
+  flex: 0 0 5px;
+  cursor: col-resize;
+  position: relative;
+  z-index: 4;
+  background: transparent;
+  touch-action: none;
+}
+.preview-dock-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 1px;
+  background: var(--line-soft);
+  transition: background var(--transition);
+}
+.preview-dock-resizer:hover::after,
+.preview-dock-resizer:focus-visible::after,
+body.pd-resizing .preview-dock-resizer::after {
+  background: var(--accent);
+}
+.preview-dock-resizer.hidden { display: none; }
+body.pd-resizing { cursor: col-resize; user-select: none; }
+body.pd-resizing .preview-dock { transition: none !important; }
+body.pd-resizing iframe { pointer-events: none; }
+
+@media (max-width: 900px) {
+  .preview-dock-resizer { display: none; }
+}
+
+/* 文件预览：PPT / Excel / 压缩包 / 音视频 */
+.pd-xlsx-sheet, .pd-slide {
+  margin: 0 0 18px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg-secondary);
+}
+.pd-xlsx-sheet h4, .pd-slide h4 {
+  margin: 0;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.pd-xlsx-sheet h4 .preview-meta { margin-left: 8px; font-weight: 400; }
+.pd-table-scroll { max-height: 46vh; overflow: auto; }
+.pd-data-table { border-collapse: collapse; min-width: 100%; font-size: 12px; }
+.pd-data-table td {
+  padding: 5px 9px;
+  border-right: 1px solid var(--line-soft);
+  border-bottom: 1px solid var(--line-soft);
+  white-space: nowrap;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pd-data-table td:first-child { background: rgba(16, 24, 40, 0.03); }
+.pd-slide-text {
+  margin: 0;
+  padding: 12px;
+  max-height: 36vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+.preview-media-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 50vh;
+  padding: 18px;
+}
+.preview-video { max-width: 100%; max-height: 62vh; border-radius: 10px; background: #000; }
+.preview-audio { width: min(420px, 100%); }
+/* ===== 文档在线查看：Word / Excel / PPT ===== */
+.pd-office-host {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  background: var(--surface-sunken);
+}
+.cloud-office-host { max-height: 70vh; border-radius: 8px; }
+.pd-office-notice {
+  margin: 10px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 7px;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  background: var(--bg-secondary);
+}
+
+/* Word：A4 纸张感，保留标题/表格/图片 */
+.pd-docx-page {
+  box-sizing: border-box;
+  max-width: 820px;
+  min-height: 100%;
+  margin: 14px auto;
+  padding: 34px 42px;
+  background: #fff;
+  color: #222;
+  box-shadow: 0 2px 14px rgba(0, 0, 0, 0.12);
+  font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", serif;
+  font-size: 14px;
+  line-height: 1.8;
+  word-break: break-word;
+}
+.pd-docx-page h1 { font-size: 25px; margin: 18px 0 12px; line-height: 1.35; }
+.pd-docx-page h2 { font-size: 21px; margin: 16px 0 10px; line-height: 1.4; }
+.pd-docx-page h3 { font-size: 18px; margin: 14px 0 8px; }
+.pd-docx-page h4, .pd-docx-page h5, .pd-docx-page h6 { font-size: 15px; margin: 12px 0 7px; }
+.pd-docx-page p { margin: 0 0 9px; }
+.pd-docx-page ul, .pd-docx-page ol { margin: 6px 0 10px; padding-left: 26px; }
+.pd-docx-page table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13px; }
+.pd-docx-page th, .pd-docx-page td { border: 1px solid #c7ccd4; padding: 6px 8px; vertical-align: top; }
+.pd-docx-page th { background: #f1f3f6; font-weight: 600; }
+.pd-docx-page img { max-width: 100%; height: auto; }
+.pd-docx-page a { color: #245ea8; }
+.pd-docx-page blockquote { margin: 10px 0; padding: 4px 12px; border-left: 3px solid #c7ccd4; color: #555; }
+.pd-docx-fallback { min-height: 0; }
+.pd-docx-fallback .preview-code { background: #fff; color: #222; }
+
+/* Excel：工作表标签 + 可滚动网格 */
+.pd-xlsx-view { display: flex; flex-direction: column; min-height: 100%; }
+.pd-xlsx-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 8px 10px 0;
+  overflow-x: auto;
+  background: var(--surface-sunken);
+  border-bottom: 1px solid var(--line-soft);
+}
+.pd-xlsx-tab {
+  flex: none;
+  padding: 6px 11px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.pd-xlsx-tab.active {
+  background: var(--bg-secondary);
+  border-color: var(--line-soft);
+  color: var(--text-primary);
+}
+.pd-xlsx-meta { padding: 7px 12px; }
+.pd-xlsx-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; background: var(--bg-secondary); }
+.pd-xlsx-table { border-collapse: separate; border-spacing: 0; font-size: 12px; white-space: nowrap; }
+.pd-xlsx-table th, .pd-xlsx-table td {
+  min-width: 74px;
+  max-width: 320px;
+  padding: 5px 8px;
+  border-right: 1px solid var(--line-soft);
+  border-bottom: 1px solid var(--line-soft);
+  text-align: left;
+  vertical-align: top;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pd-xlsx-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-sunken-strong);
+  color: var(--text-muted);
+  font-weight: 500;
+}
+.pd-xlsx-table .pd-xlsx-rowhead {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  min-width: 42px;
+  width: 42px;
+  background: var(--surface-sunken-strong);
+  color: var(--text-muted);
+  text-align: center;
+}
+.pd-xlsx-table thead .pd-xlsx-rowhead { z-index: 3; }
+
+/* PPT：组件按容器宽度等比缩放，外层负责滚动 */
+.pd-pptx-stage { min-width: 100%; padding: 12px 0; background: #1d1d1f; }
+.pd-pptx-stage .pptx-preview-wrapper { margin: 0 auto !important; }

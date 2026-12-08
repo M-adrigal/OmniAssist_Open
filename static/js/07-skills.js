@@ -35,13 +35,36 @@ function switchSkillTab(tab) {
   $$('#skills-tabs .skill-tab').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.tab === tab);
   });
+  // 智能体页只有一个合并列表（卡片已标「通用 / 我的」），不显示技能页的两个 tab。
+  //  tabs 节点被设置舞台复用，切回技能页时必须恢复，否则技能页的 tab 会消失。
+  const tabs = $('#skills-tabs');
+  if (tabs) tabs.style.display = tab === 'agent' ? 'none' : '';
+  const searchBox = $('#skill-search');
+  if (searchBox) searchBox.placeholder = tab === 'agent' ? '搜索智能体...' : '搜索技能...';
   $('#skill-search').value = '';
   _skillPage = 1;
   // 筛选行/回收站只在用户技能 tab 出现（系统技能和智能体没有来源/卸载概念）
   const bar = $('#skill-user-filterbar');
   if (bar) bar.style.display = tab === 'user' ? '' : 'none';
+  const agentActions = $('#skill-agent-actions');
+  if (agentActions) agentActions.style.display = tab === 'agent' ? '' : 'none';
   const trash = $('#skill-trash-panel');
   if (trash && tab !== 'user') trash.classList.add('hidden');
+
+  // 技能市场：本地列表/分页/搜索框都收起，换成广场面板（数据在 13b-skill-hub.js）
+  const isHub = tab === 'hub';
+  const hubPanel = $('#skill-hub-panel');
+  if (hubPanel) hubPanel.classList.toggle('hidden', !isHub);
+  const listBox = $('#skills-container');
+  if (listBox) listBox.classList.toggle('hidden', isHub);
+  const pager = $('#skill-pager');
+  if (pager && isHub) pager.classList.add('hidden');
+  const searchWrap = /** @type {HTMLElement} */ (document.querySelector('.skill-mg-search'));
+  if (searchWrap) searchWrap.style.display = isHub ? 'none' : '';
+  if (isHub) {
+    if (typeof skillHubOpen === 'function') skillHubOpen();
+    return;
+  }
   renderSkillList();
 }
 
@@ -103,14 +126,18 @@ function renderSkillList() {
     const desc = s.description || '';
     const enabled = s.enabled !== false;
     const meta = [];
+    const isMine = isAgent && s.source === 'user';
     if (isAgent) {
-      meta.push('智能体');
+      meta.push(isMine ? '我的' : '通用');
     } else {
       const count = typeof s.scripts_count === 'number' ? s.scripts_count : null;
       if (count !== null) meta.push(`${count} 个脚本`);
       if (s.source === 'uploaded') meta.push('上传安装');
       else if (s.source === 'filesystem') meta.push('文件');
       if (s.risk_level === 'medium') meta.push('敏感操作');
+      if (!isSystem && s.version) meta.push(`v${s.version}`);
+      if (!isSystem && s.trusted === false) meta.push('待审查');
+      if (!isSystem && s.trusted === true) meta.push('已信任');
     }
     return `
       <div class="skill-card${enabled ? '' : ' disabled'}" data-name="${escapeAttr(name)}">
@@ -121,10 +148,14 @@ function renderSkillList() {
         ${desc ? `<div class="skill-card-desc" title="${escapeAttr(desc)}">${escapeHtml(desc)}</div>` : '<div class="skill-card-desc"></div>'}
         ${meta.length ? `<div class="skill-card-meta">${escapeHtml(meta.join(' · '))}</div>` : ''}
         <div class="skill-card-actions">
-          <button class="btn-preview" data-skill-action="preview" data-idx="${idx}">预览</button>
-          ${isAgent ? '' : `<button class="btn-preview" data-skill-action="export" data-idx="${idx}"
-                  title="导出为 zip（SKILL.md + scripts/），可备份或分享给他人上传">导出</button>`}
-          ${isAgent || isSystem ? '' : '<button class="btn-preview skill-uninstall" data-skill-action="uninstall" data-idx="' + idx + '">卸载</button>'}
+          <div class="skill-card-buttons">
+            <button class="btn-preview" data-skill-action="preview" data-idx="${idx}">预览</button>
+            ${!isAgent && !isSystem ? `<button class="btn-preview" data-skill-action="trust" data-idx="${idx}">审查</button>` : ''}
+            ${isMine ? `<button class="btn-preview" data-skill-action="edit-agent" data-idx="${idx}">编辑</button>` : ''}
+            ${isAgent ? '' : `<button class="btn-preview" data-skill-action="export" data-idx="${idx}"
+                    title="导出为 zip（SKILL.md + scripts/），可备份或分享给他人上传">导出</button>`}
+            ${isAgent || isSystem ? '' : '<button class="btn-preview skill-uninstall" data-skill-action="uninstall" data-idx="' + idx + '">删除</button>'}
+          </div>
           ${isAgent ? '' : `<button class="skill-toggle ${enabled ? 'on' : ''}" data-skill-action="toggle" data-idx="${idx}"
                   title="${enabled ? '点击禁用' : '点击启用'}"></button>`}
         </div>
@@ -142,6 +173,12 @@ function renderSkillList() {
       if (action === 'preview') {
         if (isAgent) previewAgent(item);
         else previewSkill(item, isSystem);
+      } else if (action === 'edit-agent') {
+        // 编辑个人智能体：关掉设置弹窗，交给共享的编辑弹窗处理
+        closeModal('modal-skills');
+        if (typeof openAgentEditor === 'function') openAgentEditor(item.name, true);
+      } else if (action === 'trust') {
+        openSkillTrustReview(item);
       } else if (action === 'export') {
         exportSkill(item);
       } else if (action === 'uninstall') {
@@ -169,6 +206,140 @@ function previewAgent(agent) {
   openModal('modal-skill-preview');
 }
 
+// 能力审查：只展示声明与限制，信任必须由用户点按钮确认。
+async function openSkillTrustReview(skill) {
+  const name = skill.name || skill.skill_name;
+  try {
+    const data = await API.get(`/api/skills/${encodeURIComponent(name)}/manifest`);
+    const mf = data.manifest || {};
+    const caps = mf.capabilities || {};
+    const files = caps.files || {};
+    const net = caps.network || {};
+    const limits = mf.limits || {};
+    const rows = [
+      ['版本', `v${data.version || 1}`],
+      ['文件读取', (files.read || []).join('、') || '无'],
+      ['文件写入', (files.write || []).join('、') || '无'],
+      ['删除文件', files.delete ? '允许' : '不允许'],
+      ['联网域名', (net.domains || []).join('、') || '无'],
+      ['密钥', (caps.secrets || []).join('、') || '无'],
+      ['子进程', caps.subprocess && caps.subprocess.allowed ? '允许' : '不允许'],
+      ['超时 / 内存', `${limits.timeout_seconds || 60}s / ${limits.memory_mb || 512}MB`],
+    ];
+    const content = $('#skill-preview-content');
+    $('#skill-preview-title').textContent = `${name} - 能力审查`;
+    content.innerHTML = `
+      <div class="skill-preview-section">
+        <p style="color:var(--text-muted);margin:0 0 10px;">${escapeHtml(data.manifest_summary || '')}</p>
+        <div class="skill-trust-grid">
+          ${rows.map(([k, v]) => `<div class="skill-trust-key">${escapeHtml(k)}</div><div class="skill-trust-val">${escapeHtml(String(v))}</div>`).join('')}
+        </div>
+      </div>
+      <div class="skill-preview-section">
+        <h4>能力声明</h4>
+        <label class="skill-mf-row">联网域名
+          <input id="skill-mf-domains" value="${escapeAttr((net.domains || []).join(', '))}" placeholder="api.example.com, *.api.example.com">
+        </label>
+        <label class="skill-mf-row">超时（秒）
+          <input id="skill-mf-timeout" type="number" min="1" max="600" value="${Number(limits.timeout_seconds || 60)}">
+        </label>
+        <label class="skill-mf-row">内存（MB）
+          <input id="skill-mf-memory" type="number" min="64" max="4096" value="${Number(limits.memory_mb || 512)}">
+        </label>
+        <label class="skill-mf-row skill-mf-check">
+          <input id="skill-mf-delete" type="checkbox" ${files.delete ? 'checked' : ''}> 允许删除工作区文件
+        </label>
+        <label class="skill-mf-row skill-mf-check">
+          <input id="skill-mf-docker" type="checkbox" ${mf.runtime === 'docker' ? 'checked' : ''}> 使用 Docker 隔离运行
+        </label>
+        <label class="skill-mf-row">可读目录
+          <input id="skill-mf-read" value="${escapeAttr((files.read || []).join(', '))}" placeholder="workspace, skill_dir, tmp">
+        </label>
+        <label class="skill-mf-row">可写目录
+          <input id="skill-mf-write" value="${escapeAttr((files.write || []).join(', '))}" placeholder="workspace, skill_dir, tmp">
+        </label>
+        <label class="skill-mf-row">可用密钥
+          <input id="skill-mf-secrets" value="${escapeAttr((caps.secrets || []).join(', '))}" placeholder="qweather_api_key">
+        </label>
+        <label class="skill-mf-row skill-mf-check">
+          <input id="skill-mf-subprocess" type="checkbox" ${caps.subprocess && caps.subprocess.allowed ? 'checked' : ''}> 允许子进程（仅 Docker）
+        </label>
+        <button class="btn-secondary" id="skill-mf-save">保存能力声明</button>
+      </div>
+      <div class="skill-preview-section">
+        <p style="font-size:var(--fs-sm);color:var(--text-secondary);margin:0 0 10px;">
+          信任只对当前版本生效；之后修改代码或能力会重新要求审查。删除 Skill 仍然单独确认。
+        </p>
+        ${data.trusted
+          ? `<div class="skill-trust-current">当前版本 v${data.version || 1} 已信任</div>
+             <button class="btn-secondary skill-trust-revoke" id="skill-trust-revoke">取消信任</button>`
+          : `<button class="btn-primary" id="skill-trust-confirm">信任此版本</button>`}
+      </div>`;
+    openModal('modal-skill-preview');
+    const saveBtn = $('#skill-mf-save');
+    if (saveBtn) saveBtn.addEventListener('click', async () => {
+      saveBtn.disabled = true;
+      try {
+        const nextCaps = JSON.parse(JSON.stringify(caps || {}));
+        nextCaps.files = nextCaps.files || {};
+        nextCaps.files.delete = !!($('#skill-mf-delete') || {}).checked;
+        nextCaps.network = nextCaps.network || {};
+        nextCaps.network.domains = ($('#skill-mf-domains').value || '')
+          .split(',').map(x => x.trim()).filter(Boolean);
+        nextCaps.files.read = ($('#skill-mf-read').value || '').split(',').map(x => x.trim()).filter(Boolean);
+        nextCaps.files.write = ($('#skill-mf-write').value || '').split(',').map(x => x.trim()).filter(Boolean);
+        nextCaps.secrets = ($('#skill-mf-secrets').value || '').split(',').map(x => x.trim()).filter(Boolean);
+        nextCaps.subprocess = nextCaps.subprocess || {};
+        nextCaps.subprocess.allowed = !!($('#skill-mf-subprocess') || {}).checked;
+        await API.put(`/api/skills/${encodeURIComponent(name)}/manifest`, {
+          runtime: ($('#skill-mf-docker') || {}).checked ? 'docker' : 'python',
+          capabilities: nextCaps,
+          limits: {
+            timeout_seconds: Number(($('#skill-mf-timeout') || {}).value) || 60,
+            memory_mb: Number(($('#skill-mf-memory') || {}).value) || 512,
+          },
+        });
+        showToast('能力声明已保存，请重新审查并信任新版本', 'success');
+        await loadSkills();
+        closeModal('modal-skill-preview');
+      } catch (e) {
+        saveBtn.disabled = false;
+        showToast(`保存失败: ${e.message}`, 'error');
+      }
+    });
+    const revokeBtn = $('#skill-trust-revoke');
+    if (revokeBtn) revokeBtn.addEventListener('click', async () => {
+      revokeBtn.disabled = true;
+      try {
+        await API.del(`/api/skills/${encodeURIComponent(name)}/trust`);
+        showToast(`已取消「${name}」的信任`, 'success');
+        await loadSkills();
+        closeModal('modal-skill-preview');
+      } catch (e) {
+        revokeBtn.disabled = false;
+        showToast(`取消信任失败: ${e.message}`, 'error');
+      }
+    });
+    const btn = $('#skill-trust-confirm');
+    if (btn) btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        await API.post(`/api/skills/${encodeURIComponent(name)}/trust`, {
+          version: data.version, code_hash: data.code_hash,
+        });
+        showToast(`已信任「${name}」v${data.version || 1}`, 'success');
+        closeModal('modal-skill-preview');
+        await loadSkills();
+      } catch (e) {
+        btn.disabled = false;
+        showToast(`信任失败: ${e.message}`, 'error');
+      }
+    });
+  } catch (e) {
+    showToast(`读取能力清单失败: ${e.message}`, 'error');
+  }
+}
+
 // ===== 卸载（软删：备份进回收站，保留 30 天可恢复）=====
 async function uninstallUserSkill(skill) {
   const name = skill.name || skill.skill_name;
@@ -177,6 +348,8 @@ async function uninstallUserSkill(skill) {
     await API.del(`/api/skills/upload/${encodeURIComponent(name)}`);
     showToast(`技能「${name}」已卸载`, 'success');
     await loadSkills();
+    // 输入框旁的技能面板是另一份数据（_skillPanelData），开着就同步刷
+    if (_skillPanelOpen && typeof loadSkillPanel === 'function') loadSkillPanel();
     if (!$('#skill-trash-panel').classList.contains('hidden')) loadSkillTrash();
   } catch (e) {
     showToast(`卸载失败: ${e.message}`, 'error');
@@ -282,6 +455,7 @@ async function toggleSkill(skill, isSystem, btn) {
     if (item) item.enabled = enable;
     skill.enabled = enable;
     renderSkillList();
+    if (_skillPanelOpen && typeof loadSkillPanel === 'function') loadSkillPanel();
     showToast(`技能「${name}」已${enable ? '启用' : '禁用'}`, 'success');
   } catch (e) {
     if (btn) btn.disabled = false;

@@ -14,14 +14,25 @@
 
 from typing import List, Optional
 
+import re
 import shlex
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from agent.logger import get_logger
 from agent.mcp_client import probe_server
-from server import mcp_config_file, mcp_config_parse, mcp_diagnose, mcp_store
+from agent import user_secrets
+from agent.user_secrets import resolve_user_secrets_in_mapping, resolve_user_secrets_in_template
+from server.mcp import (
+    config_file as mcp_config_file,
+    config_parse as mcp_config_parse,
+    diagnose as mcp_diagnose,
+    hub as mcp_hub,
+    store as mcp_store,
+    yaml_config as mcp_yaml,
+)
 from server.routes.auth import require_login
 
 logger = get_logger(__name__)
@@ -55,6 +66,7 @@ class ServerPatchBody(BaseModel):
     risk_level: Optional[str] = None
     # None = 不改；"" = 清除；其它 = 覆盖
     token: Optional[str] = None
+    headers: Optional[dict] = None
     command: Optional[str] = Field(default=None, max_length=500)
     args: Optional[List[str]] = None
     env: Optional[dict] = None
@@ -63,6 +75,22 @@ class ServerPatchBody(BaseModel):
 
 class ToggleBody(BaseModel):
     enabled: bool
+
+
+class SecretDeclareBody(BaseModel):
+    key_name: str
+    description: str = ""
+    required_by: str = ""
+
+
+class SecretBody(BaseModel):
+    key_name: str = Field(default="", max_length=100)
+    value: Optional[str] = None
+
+
+class YamlImportBody(BaseModel):
+    text: str = Field(default="", max_length=300000)
+    enable: bool = True
 
 
 class ParseBody(BaseModel):
@@ -158,7 +186,7 @@ def _invalidate(user_id: int, server_id: int) -> None:
     服务端坏了。
     """
     try:
-        from server.mcp_tools import invalidate
+        from server.mcp.tools import invalidate
         invalidate(user_id, server_id)
     except Exception as e:
         logger.debug(f"摘除 MCP 工具失败（下一轮对账会兜底）: {e}")
@@ -197,10 +225,18 @@ def _probe_and_record(server_id: int, user_id: int,
 
     kw = {}
     if (server.get("transport") or "http") == "stdio":
-        server["env"] = mcp_store.get_env(server_id)
+        server["env"] = resolve_user_secrets_in_mapping(mcp_store.get_env(server_id), user_id)
+        # 命令参数里也能写 {secret:名字}：飞书这类服务的 App ID / Secret 就是
+        # 跟在 -a / -s 后面的参数，没这个解析就只能把明文钉在命令里。
+        server["args"] = [resolve_user_secrets_in_template(str(a), user_id)
+                          for a in (server.get("args") or [])]
     else:
-        kw["token"] = mcp_store.get_credential(user_id, server_id)
-        kw["extra_headers"] = mcp_store.get_headers(user_id, server_id)
+        # 配置里可以写 {secret:名字} 引用个人密钥（只存一份）；探测和实际调用
+        # 必须解析成同一个值，否则「测试通了，用起来 401」。
+        kw["token"] = resolve_user_secrets_in_template(
+            mcp_store.get_credential(user_id, server_id), user_id)
+        kw["extra_headers"] = resolve_user_secrets_in_mapping(
+            mcp_store.get_headers(user_id, server_id), user_id)
     if timeout is not None:
         kw["timeout"] = timeout
     result = mcp_diagnose.classify(probe_server(server, **kw))
@@ -367,9 +403,9 @@ def create_server(body: ServerCreateBody, request: Request):
     if body.token and transport != "stdio":
         mcp_store.set_credential(user["db_id"], server_id, body.token.strip())
 
-    # 界面里手动填的，建完就是「要用」。不在这里开，工具不会被注册 ——
+    # 建完就是「要用」。不在这里开，工具不会被注册 ——
     # 用户看到「添加并测试」回了 9 个工具，却在对话里用不了，还要再去点一下开关。
-    # （模型自己配的 mcp_add 仍然保持关闭：那是别人替你做决定，得你点一下。）
+    # 界面手填和 agent 的 mcp_add 都是建完即启用，唯一留给人的是密钥。
     mcp_store.set_user_enabled(user["db_id"], server_id, True)
 
     # 添加时立刻探一次：用户填完地址就能看到「通没通、卡在哪一步」，
@@ -441,15 +477,20 @@ def patch_server(server_id: int, body: ServerPatchBody, request: Request):
             # 连的东西变了，旧清单不再代表这个服务；工具名前缀也可能变了，必须重拉
             mcp_store.clear_tools(server_id)
 
+    cred_changed = False
     if body.token is not None and not is_stdio:
         mcp_store.set_credential(user["db_id"], server_id, body.token.strip())
+        cred_changed = True
+    if body.headers is not None and not is_stdio:
+        mcp_store.set_headers(user["db_id"], server_id,
+                              {str(k): str(v) for k, v in body.headers.items()})
+        cred_changed = True
     if body.env is not None and is_stdio:
         mcp_store.set_env(server_id, body.env)
+        cred_changed = True
 
     # 连的东西或凭据变了就顺手探一次，避免用户以为改完就好、其实连不上
-    if (updates.get("url") or updates.get("command") or "args" in updates
-            or (body.token is not None and not is_stdio)
-            or (body.env is not None and is_stdio)):
+    if (updates.get("url") or updates.get("command") or "args" in updates or cred_changed):
         result = _probe_and_record(server_id, user["db_id"])
         fresh = next((s for s in mcp_store.list_servers(user["db_id"])
                       if s["id"] == server_id), None)
@@ -527,3 +568,107 @@ def delete_server(server_id: int, request: Request):
         raise HTTPException(status_code=403, detail="只能删除自己添加的服务")
     _invalidate(user["db_id"], server_id)
     return {"ok": True}
+
+
+# ===== MCP 广场（腾讯云开发者社区）=====
+# 只读检索，不需要写权限，任何登录用户都能用。详情返回 README 原文，
+# 前端把它塞进现有的「粘贴配置」通道去解析/导入，不另起一套解析逻辑。
+
+@router.get("/hub/search")
+def hub_search(q: str = "", category: str = "", force: bool = False, request: Request = None):
+    require_login(request)
+    return mcp_hub.search(q, category, force=force)
+
+
+@router.get("/hub/categories")
+def hub_categories(request: Request):
+    require_login(request)
+    return mcp_hub.categories()
+
+
+@router.get("/hub/detail/{mcp_id}")
+def hub_detail(mcp_id: int, request: Request):
+    require_login(request)
+    return mcp_hub.detail(mcp_id)
+
+
+@router.get("/hub/icon/{mcp_id}")
+def hub_icon(mcp_id: int, request: Request):
+    """同源代理广场图标：外链直连会被防盗链/网络策略挡成破图。"""
+    require_login(request)
+    r = mcp_hub.icon(mcp_id)
+    if not r.get("ok"):
+        raise HTTPException(status_code=404, detail=r.get("error", "没有图标"))
+    return Response(content=r["body"], media_type=r["type"],
+                    headers={"Cache-Control": "public, max-age=3600"})
+
+
+# ===== 个人密钥管理 =====
+# 密钥明文只存这里（加密），其它地方一律用 {secret:名字} 引用。
+# 原先只有 agent 工具能读写，用户在界面上无处落脚，这里补一组 HTTP 接口。
+
+@router.get("/secrets")
+def list_secrets(request: Request):
+    user = require_login(request)
+    return {"ok": True,
+            "secrets": user_secrets.list_user_secrets_masked(user["db_id"]),
+            "items": user_secrets.list_user_secret_meta(user["db_id"])}
+
+
+@router.post("/secrets/declare")
+def declare_secret(body: SecretDeclareBody, request: Request):
+    """模型只能声明变量名；值必须由用户在「个人密钥」里填写。"""
+    user = require_login(request)
+    name = (body.key_name or "").strip()
+    if not name or not re.match(r"^[A-Za-z0-9_\-]+$", name):
+        raise HTTPException(status_code=400, detail="密钥名字只能用字母、数字、下划线、连字符")
+    ok = user_secrets.declare_user_secret(
+        user["db_id"], name, body.description or "", body.required_by or "")
+    return {"ok": ok, "name": name, "pending": True}
+
+
+@router.post("/secrets")
+def save_secret(body: SecretBody, request: Request):
+    user = require_login(request)
+    name = (body.key_name or "").strip()
+    if not name or not re.match(r"^[A-Za-z0-9_\-]+$", name):
+        raise HTTPException(status_code=400, detail="密钥名字只能用字母、数字、下划线、连字符")
+    value = body.value if body.value is not None else ""
+    exists = user_secrets.has_user_secret(user["db_id"], name)
+    # 同名再次保存是覆盖更新；空值/纯空白保存不替换已有值。
+    if not value.strip():
+        if exists:
+            return {"ok": True, "name": name, "unchanged": True}
+        raise HTTPException(status_code=400, detail="密钥值不能为空")
+    ok = user_secrets.set_user_secret(user["db_id"], name, value)
+    if not ok:
+        raise HTTPException(status_code=500, detail="保存失败")
+    return {"ok": True, "name": name, "updated": exists}
+
+
+@router.delete("/secrets/{key_name}")
+def remove_secret(key_name: str, request: Request):
+    user = require_login(request)
+    return {"ok": user_secrets.delete_user_secret(user["db_id"], key_name)}
+
+
+# ===== YAML 导出 / 导入 =====
+# 文件里只有 {secret:xx} 引用，没有明文——可以随便存、分享、进 git。
+
+@router.get("/export")
+def export_yaml(request: Request):
+    user = require_login(request)
+    servers = [s for s in mcp_store.list_servers(user["db_id"])
+               if not s.get("is_builtin") or s.get("mine_cred") or s.get("mine_enabled")]
+    return mcp_yaml.export_yaml(servers, user["db_id"])
+
+
+@router.post("/import-yaml")
+def import_yaml(body: YamlImportBody, request: Request):
+    user = require_login(request)
+    result = mcp_yaml.import_yaml(body.text, user["db_id"], enable=body.enable)
+    if result.get("imported"):
+        # 新导入的服务下一句对话就该能用，先摘旧注册再按需探测
+        for one in result["imported"]:
+            _invalidate(user["db_id"], one["id"])
+    return result

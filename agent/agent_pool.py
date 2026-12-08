@@ -179,11 +179,13 @@ class AgentPool:
             if user_id is None:
                 user_id = 0
             public_id = kwargs.pop('_public_id', None)
+            session_id = kwargs.pop('_session_id', None)
             sandbox = self.sandbox_pool.get(user_id)
             if script.dependencies:
                 sandbox.install(script.dependencies)
             # 文件隔离用对外不透明 public_id；权限/DB 关联继续用整数 user_id
-            return sandbox.execute(script.source, kwargs, user_id=user_id, public_id=public_id, tool_name=script.name)
+            return sandbox.execute(script.source, kwargs, user_id=user_id, public_id=public_id,
+                                   tool_name=script.name, session_id=session_id)
         return executor
 
     def _build_request_registry(self, agent_name: str, user_id: int,
@@ -299,7 +301,7 @@ class AgentPool:
             return set()
 
     def delegate(self, agent_name: str, task: str, user_id: int = None,
-                 usage_sink=None, public_id: str = None) -> str:
+                 usage_sink=None, public_id: str = None, session_id: str = None) -> str:
         """委派任务给子 Agent，同步返回结果
 
         Args:
@@ -339,13 +341,15 @@ class AgentPool:
                 with usage_scope(sink):
                     result = agent.run(task, max_iterations=max_iter, user_id=user_id,
                                        public_id=public_id, blocked_tools=blocked,
-                                       registry=reg, skill_context=skill_ctx)
+                                       registry=reg, skill_context=skill_ctx,
+                                       session_id=session_id)
             return result
         except Exception as e:
             return f"[子Agent {agent_name} 执行异常] {type(e).__name__}: {str(e)}"
 
     def delegate_parallel(self, tasks: list, user_id: int = None,
-                          usage_sink=None, public_id: str = None) -> dict:
+                          usage_sink=None, public_id: str = None,
+                          session_id: str = None) -> dict:
         """并行委派多个任务给不同 Agent
 
         Args:
@@ -369,7 +373,7 @@ class AgentPool:
             timeout = self._profiles.get(name, {}).get('timeout', 60)
             # 线程本地变量不会跨线程池继承，必须显式把 sink 一起提交
             f = self._executor.submit(self.delegate, name, task, user_id,
-                                      usage_sink, public_id)
+                                      usage_sink, public_id, session_id)
             futures[f] = (name, timeout)
 
         for f in concurrent.futures.as_completed(futures):
@@ -398,7 +402,7 @@ class AgentPool:
     def delegate_dynamic(self, system_prompt: str, task: str,
                          skills: list = None, user_id: int = None,
                          max_iterations: int = 5, timeout: int = 60,
-                         public_id: str = None) -> str:
+                         public_id: str = None, session_id: str = None) -> str:
         """动态创建临时 Agent 执行任务，完成后自动释放
 
         适用于无对应固定 Agent 的一次性任务，Agent 即用即弃。
@@ -426,7 +430,8 @@ class AgentPool:
         }
         self.register(profile)
         try:
-            return self.delegate(temp_name, task, user_id, public_id=public_id)
+            return self.delegate(temp_name, task, user_id, public_id=public_id,
+                                 session_id=session_id)
         finally:
             self.release_agent(temp_name)
 
@@ -443,14 +448,19 @@ class AgentPool:
             target_registry: 主 Agent 的 ToolRegistry 实例
         """
         for name, profile in self._profiles.items():
+            # 内部子智能体（如需求路由分析官）由主流程直接调用，不暴露成
+            # delegate_ 工具 —— 否则模型会看到一堆不该自己调用的路由工具，
+            # 浪费注意力，名字带连字符也不合工具命名规范。
+            if profile.get('internal'):
+                continue
             desc = profile.get('description', f'委派任务给{name}专家')
             # 闭包绑定 name，避免循环变量延迟绑定问题
             def make_func(n):
                 # ToolRegistry.execute 只会注入目标函数签名里声明的 _user_id /
                 # _public_id。两个都必须显式声明，否则文件隔离用的 public_id
                 # 在这一层就被丢掉了（2026-11-27 修的洞）。
-                return lambda task, _user_id=None, _public_id=None: self.delegate(
-                    n, task, _user_id, public_id=_public_id
+                return lambda task, _user_id=None, _public_id=None, _session_id=None: self.delegate(
+                    n, task, _user_id, public_id=_public_id, session_id=_session_id
                 )
 
             target_registry.register_tool(
@@ -469,12 +479,13 @@ class AgentPool:
                 func=make_func(name)
             )
 
-        # 注册并行委派工具
-        if len(self._profiles) >= 2:
+        # 注册并行委派工具（可用列表同样排除 internal 子智能体）
+        _public_agents = [n for n, p in self._profiles.items() if not p.get('internal')]
+        if len(_public_agents) >= 2:
             target_registry.register_tool(
                 name="delegate_parallel",
                 description="并行委派多个任务给不同专家，适用于互不依赖的子任务。"
-                            "可用 Agent 列表：" + "、".join(self._profiles.keys()),
+                            "可用 Agent 列表：" + "、".join(_public_agents),
                 parameters={
                     "type": "object",
                     "properties": {
@@ -520,7 +531,7 @@ class AgentPool:
         )
 
     def _delegate_parallel_tool(self, tasks: str, _user_id: int = None,
-                                _public_id: str = None) -> str:
+                                _public_id: str = None, _session_id: str = None) -> str:
         """并行委派工具的执行函数，解析 JSON 并委派
 
         Args:
@@ -543,12 +554,13 @@ class AgentPool:
             if not isinstance(t, dict) or 'agent' not in t or 'task' not in t:
                 return f"错误：每个任务必须包含 agent 和 task 字段，当前值: {t}"
 
-        results = self.delegate_parallel(task_list, _user_id, public_id=_public_id)
+        results = self.delegate_parallel(task_list, _user_id, public_id=_public_id,
+                                         session_id=_session_id)
         return json.dumps(results, ensure_ascii=False, indent=2)
 
     def _delegate_dynamic_tool(self, system_prompt: str, task: str,
                                 skills: str = None, _user_id: int = None,
-                                _public_id: str = None) -> str:
+                                _public_id: str = None, _session_id: str = None) -> str:
         """动态委派工具的执行函数，解析参数并委派
 
         Args:
@@ -573,6 +585,7 @@ class AgentPool:
             skills=skill_list,
             user_id=_user_id,
             public_id=_public_id,
+            session_id=_session_id,
         )
 
     # ---- 生命周期 ----

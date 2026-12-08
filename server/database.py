@@ -1,5 +1,6 @@
 import os
 import re
+import json
 import hmac
 import sqlite3
 import hashlib
@@ -181,11 +182,28 @@ def init_db() -> str:
             title TEXT DEFAULT '新对话',
             messages TEXT DEFAULT '[]',
             archived_messages TEXT DEFAULT '',
+            pinned INTEGER DEFAULT 0,
             created_at TIMESTAMP DEFAULT (datetime('now','localtime')),
             updated_at TIMESTAMP DEFAULT (datetime('now','localtime')),
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         )
     """)
+
+    # 独立工作区：一个工作区可被多个会话复用；存量会话回填 workspace_id=id，
+    # 目录仍沿用 document_output/{uid}/workspaces/{id}，不需要搬文件。
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS workspaces (
+            id TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL,
+            name TEXT NOT NULL DEFAULT '未命名工作区',
+            kind TEXT NOT NULL DEFAULT 'project',
+            created_at TIMESTAMP DEFAULT (datetime('now','localtime')),
+            updated_at TIMESTAMP DEFAULT (datetime('now','localtime')),
+            archived INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_workspaces_user_id ON workspaces(user_id)")
 
     # 存量库补列：CREATE TABLE IF NOT EXISTS 对已存在的表什么都不做，只改 DDL 不会多列。
     # archived_messages 存压缩前的完整原文 JSON，压缩时只替换 messages、原文搬到这里。
@@ -193,6 +211,52 @@ def init_db() -> str:
         conn.execute("ALTER TABLE sessions ADD COLUMN archived_messages TEXT DEFAULT ''")
     except sqlite3.OperationalError:
         pass
+    # 置顶：只影响会话列表顺序，不修改 updated_at（否则取消置顶会把会话顶到最前）。
+    try:
+        conn.execute("ALTER TABLE sessions ADD COLUMN pinned INTEGER DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass
+    # 归档：只影响侧栏筛选，不删消息；和消息压缩的 archived_messages 是两回事。
+    try:
+        conn.execute("ALTER TABLE sessions ADD COLUMN archived INTEGER DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass
+    # 手动排序：只在侧栏手动排序模式使用。
+    try:
+        conn.execute("ALTER TABLE sessions ADD COLUMN sort_order INTEGER DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass
+    # 会话访问范围：read / workspace / full。放在 sessions 而不是进程内 KV，
+    # 否则服务一重启「完全访问」就丢，界面还显示旧状态。
+    try:
+        conn.execute("ALTER TABLE sessions ADD COLUMN permission_mode TEXT DEFAULT 'workspace'")
+    except sqlite3.OperationalError:
+        pass
+    try:
+        conn.execute("ALTER TABLE sessions ADD COLUMN workspace_id TEXT DEFAULT ''")
+    except sqlite3.OperationalError:
+        pass
+    # 单会话 / 项目工作区：老库的 workspace 都是 session 自带的隐藏工作区，标成 single；
+    # 新通过 /api/workspaces 建的是 project。只在新加列时改一次，不能每次启动都改。
+    try:
+        conn.execute("ALTER TABLE workspaces ADD COLUMN kind TEXT NOT NULL DEFAULT 'project'")
+        conn.execute("UPDATE workspaces SET kind = 'single'")
+    except sqlite3.OperationalError:
+        pass
+
+    # 回填：每个存量 session 自成一个工作区，id 直接复用 session id（目录零迁移）。
+    conn.execute("""
+        INSERT OR IGNORE INTO workspaces (id, user_id, name, kind, created_at, updated_at)
+        SELECT id, user_id,
+               CASE WHEN TRIM(COALESCE(title, '')) = '' THEN '未命名工作区' ELSE title END,
+               'single',
+               COALESCE(created_at, datetime('now','localtime')),
+               COALESCE(updated_at, datetime('now','localtime'))
+        FROM sessions
+        WHERE EXISTS (SELECT 1 FROM users u WHERE u.id = sessions.user_id)
+    """)
+    conn.execute("UPDATE sessions SET workspace_id = id WHERE COALESCE(workspace_id, '') = ''")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_workspace_id ON sessions(workspace_id)")
 
     conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON sessions(updated_at)")
@@ -303,6 +367,9 @@ def init_db() -> str:
             source TEXT DEFAULT 'editor',
             risk_level TEXT DEFAULT 'low',
             confirmed_at TIMESTAMP DEFAULT NULL,
+            skill_version INTEGER NOT NULL DEFAULT 1,
+            code_hash TEXT NOT NULL DEFAULT '',
+            manifest_json TEXT NOT NULL DEFAULT '{}',
             created_at TIMESTAMP DEFAULT (datetime('now','localtime')),
             updated_at TIMESTAMP DEFAULT (datetime('now','localtime')),
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -318,11 +385,34 @@ def init_db() -> str:
         ("source", "ALTER TABLE user_skills ADD COLUMN source TEXT DEFAULT 'editor'"),
         ("risk_level", "ALTER TABLE user_skills ADD COLUMN risk_level TEXT DEFAULT 'low'"),
         ("confirmed_at", "ALTER TABLE user_skills ADD COLUMN confirmed_at TIMESTAMP DEFAULT NULL"),
+        ("skill_version", "ALTER TABLE user_skills ADD COLUMN skill_version INTEGER NOT NULL DEFAULT 1"),
+        ("code_hash", "ALTER TABLE user_skills ADD COLUMN code_hash TEXT NOT NULL DEFAULT ''"),
+        ("manifest_json", "ALTER TABLE user_skills ADD COLUMN manifest_json TEXT NOT NULL DEFAULT '{}'"),
     ):
         try:
             conn.execute(_ddl)
         except sqlite3.OperationalError:
             pass
+
+    # 用户自建智能体：通用池（agent/profiles/*.yaml 只读）+ 个人池（这张表）。
+    # 与个人技能同一套隔离口径：user_id 是内部整数外键，绝不能存 public_id。
+    # ON DELETE CASCADE 保证删用户时个人智能体一起消失，不留孤儿行。
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS user_agents (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            agent_name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            system_prompt TEXT NOT NULL DEFAULT '',
+            assigned_skills TEXT NOT NULL DEFAULT '[]',
+            enabled INTEGER DEFAULT 1,
+            created_at TIMESTAMP DEFAULT (datetime('now','localtime')),
+            updated_at TIMESTAMP DEFAULT (datetime('now','localtime')),
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_user_agents_user_id ON user_agents(user_id)")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_user_agents_name ON user_agents(user_id, agent_name)")
 
     # 按用户隔离的加密密钥（用于用户自带 API Key / 私有 host 的技能）
     conn.execute("""
@@ -331,6 +421,9 @@ def init_db() -> str:
             user_id INTEGER NOT NULL,
             key_name TEXT NOT NULL,
             encrypted_value TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            required_by TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'filled',
             created_at TIMESTAMP DEFAULT (datetime('now','localtime')),
             updated_at TIMESTAMP DEFAULT (datetime('now','localtime')),
             UNIQUE(user_id, key_name),
@@ -340,8 +433,10 @@ def init_db() -> str:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_user_secrets_user_id ON user_secrets(user_id)")
 
     # Token 用量明细（每次模型调用一行，用于成本看板与后续 AI 数据分析）
-    from server.usage_store import ensure_table as _ensure_usage_table
+    from server.stores.usage import ensure_table as _ensure_usage_table
     _ensure_usage_table(conn)
+    from server.stores.skill_trust import ensure_table as _ensure_skill_trust
+    _ensure_skill_trust(conn)
 
     _seed_default_permissions(conn)
 
@@ -370,7 +465,7 @@ def init_db() -> str:
     # 模型配置两层结构（凭据 / 模型）+ 存量迁移。幂等，可反复执行。
     # 放在 close 之前用同一个连接做，避免启动瞬间多连接抢写锁。
     try:
-        from server import model_store
+        from server.stores import model as model_store
         model_store.ensure_tables(conn)
         model_store.seed_builtin_providers(conn)
         model_store.migrate_from_model_configs(conn)
@@ -381,7 +476,7 @@ def init_db() -> str:
     # 晚建一次，用户首次打开记忆面板会拿到「表不存在」，那种错误在界面上
     # 只会显示成一句「加载失败」，没人知道是表没建。
     try:
-        from server import memory_store
+        from server.stores import memory as memory_store
         memory_store.ensure_table(conn)
     except Exception as e:
         logger.error(f"记忆表初始化失败（不影响启动，但记忆功能不可用）: {e}")
@@ -389,7 +484,7 @@ def init_db() -> str:
     # 用户形象（头像形状 + 颜色）。同样在这里建：晚建一次，用户第一次打开
     # 形象面板就会拿到「表不存在」，界面上只显示成一句加载失败。
     try:
-        from server import avatar_store
+        from server.stores import avatar as avatar_store
         avatar_store.ensure_table(conn)
     except Exception as e:
         logger.error(f"形象表初始化失败（不影响启动，但形象功能不可用）: {e}")
@@ -398,7 +493,7 @@ def init_db() -> str:
     # 这里**不预置任何条目**：空列表就是空列表，要连哪个服务由用户自己加。
     # （早期版本预置过一条本机验证服务，结果是删掉之后下次启动又回来。）
     try:
-        from server import mcp_store
+        from server.mcp import store as mcp_store
         mcp_store.ensure_table(conn)
     except Exception as e:
         logger.error(f"MCP 表初始化失败（不影响启动，但 MCP 功能不可用）: {e}")
@@ -772,15 +867,79 @@ def change_password(user_id: int, old_password: str, new_password: str) -> bool:
     return True
 
 
-def create_session(session_id: str, user_id: int, title: str = "新对话") -> dict:
+def create_session(session_id: str, user_id: int, title: str = "新对话",
+                   workspace_id: str = None) -> dict:
+    """创建会话；workspace_id 为空时新建同名独立工作区（兼容旧行为）。
+
+    共享工作区只共享文件目录；消息、权限、终端/浏览器仍按 session 隔离。
+    """
     conn = _get_connection()
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    wid = (workspace_id or session_id)
+    if not workspace_id:
+        conn.execute(
+            "INSERT OR IGNORE INTO workspaces (id, user_id, name, kind, created_at, updated_at) "
+            "VALUES (?, ?, ?, 'single', ?, ?)",
+            (wid, user_id, title or "未命名工作区", now, now),
+        )
+    else:
+        row = conn.execute(
+            "SELECT id FROM workspaces WHERE id = ? AND user_id = ? AND archived = 0",
+            (wid, user_id),
+        ).fetchone()
+        if not row:
+            raise ValueError("工作区不存在或不属于当前用户")
+        conn.execute("UPDATE workspaces SET updated_at = ? WHERE id = ?", (now, wid))
     conn.execute(
-        "INSERT INTO sessions (id, user_id, title, messages, created_at, updated_at) VALUES (?, ?, ?, '[]', ?, ?)",
-        (session_id, user_id, title, now, now)
+        "INSERT INTO sessions (id, user_id, title, messages, workspace_id, created_at, updated_at) "
+        "VALUES (?, ?, ?, '[]', ?, ?, ?)",
+        (session_id, user_id, title, wid, now, now)
     )
     conn.commit()
     return get_session(session_id)
+
+
+def get_session_permission_mode(session_id: str) -> str:
+    conn = _get_connection()
+    row = conn.execute(
+        "SELECT permission_mode FROM sessions WHERE id = ?", (session_id,)
+    ).fetchone()
+    return (row["permission_mode"] if row and row["permission_mode"] else "workspace")
+
+
+def set_session_order(user_id: int, ordered_ids: list) -> bool:
+    """按给定顺序写 sort_order（只允许本人会话，忽略不存在的 id）。"""
+    conn = _get_connection()
+    try:
+        for idx, sid in enumerate(ordered_ids or []):
+            conn.execute(
+                "UPDATE sessions SET sort_order = ? WHERE id = ? AND user_id = ?",
+                (idx, str(sid), user_id),
+            )
+        conn.commit()
+        return True
+    except Exception:
+        conn.rollback()
+        return False
+
+
+def set_session_archived(session_id: str, user_id: int, archived: bool) -> bool:
+    conn = _get_connection()
+    cur = conn.execute(
+        "UPDATE sessions SET archived = ? WHERE id = ? AND user_id = ?",
+        (1 if archived else 0, session_id, user_id),
+    )
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def set_session_permission_mode(session_id: str, mode: str) -> bool:
+    conn = _get_connection()
+    cur = conn.execute(
+        "UPDATE sessions SET permission_mode = ? WHERE id = ?", (mode, session_id)
+    )
+    conn.commit()
+    return cur.rowcount > 0
 
 
 def get_session(session_id: str) -> Optional[dict]:
@@ -791,6 +950,13 @@ def get_session(session_id: str) -> Optional[dict]:
         import json
         d["messages"] = json.loads(d.get("messages", "[]"))
         d["archived_messages"] = json.loads(d["archived_messages"]) if d.get("archived_messages") else []
+        if not d.get("workspace_id"):
+            d["workspace_id"] = d["id"]
+        w = conn.execute(
+            "SELECT name, kind FROM workspaces WHERE id = ?", (d["workspace_id"],)
+        ).fetchone()
+        d["workspace_name"] = (w["name"] if w else "")
+        d["workspace_kind"] = (w["kind"] if w else "single")
         return d
     return None
 
@@ -843,9 +1009,13 @@ def restore_session_messages(session_id: str, user_id: int) -> bool:
 def list_sessions(user_id: int) -> list[dict]:
     conn = _get_connection()
     rows = conn.execute(
-        "SELECT id, user_id, title, created_at, updated_at, "
-        "LENGTH(messages) - LENGTH(REPLACE(messages, '\"role\"', '')) AS msg_count "
-        "FROM sessions WHERE user_id = ? ORDER BY updated_at DESC",
+        "SELECT s.id, s.user_id, s.title, s.created_at, s.updated_at, COALESCE(s.pinned, 0) AS pinned, "
+        "COALESCE(s.archived, 0) AS archived, COALESCE(s.sort_order, 0) AS sort_order, "
+        "COALESCE(NULLIF(s.workspace_id, ''), s.id) AS workspace_id, "
+        "COALESCE(w.name, '') AS workspace_name, COALESCE(w.kind, 'single') AS workspace_kind, "
+        "LENGTH(s.messages) - LENGTH(REPLACE(s.messages, '\"role\"', '')) AS msg_count "
+        "FROM sessions s LEFT JOIN workspaces w ON w.id = COALESCE(NULLIF(s.workspace_id, ''), s.id) "
+        "WHERE s.user_id = ? ORDER BY COALESCE(s.pinned, 0) DESC, s.updated_at DESC",
         (user_id,)
     ).fetchall()
     result = []
@@ -855,6 +1025,85 @@ def list_sessions(user_id: int) -> list[dict]:
         d.pop("msg_count", None)
         result.append(d)
     return result
+
+
+def create_workspace(user_id: int, name: str = "未命名工作区", kind: str = "project") -> dict:
+    conn = _get_connection()
+    wid = str(uuid.uuid4())
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn.execute(
+        "INSERT INTO workspaces (id, user_id, name, kind, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (wid, user_id, (name or "未命名工作区"), (kind or "project"), now, now),
+    )
+    conn.commit()
+    return get_workspace(wid, user_id)
+
+
+def get_workspace(workspace_id: str, user_id: int = None) -> Optional[dict]:
+    conn = _get_connection()
+    sql = ("SELECT w.*, (SELECT COUNT(*) FROM sessions s WHERE s.workspace_id = w.id) AS session_count "
+           "FROM workspaces w WHERE w.id = ?")
+    params = [workspace_id]
+    if user_id is not None:
+        sql += " AND w.user_id = ?"
+        params.append(user_id)
+    row = conn.execute(sql, params).fetchone()
+    return dict(row) if row else None
+
+
+def list_workspaces(user_id: int, kind: str = None) -> list[dict]:
+    conn = _get_connection()
+    sql = ("SELECT w.*, (SELECT COUNT(*) FROM sessions s WHERE s.workspace_id = w.id) AS session_count "
+           "FROM workspaces w WHERE w.user_id = ? AND w.archived = 0")
+    params = [user_id]
+    if kind:
+        sql += " AND w.kind = ?"
+        params.append(kind)
+    sql += " ORDER BY w.updated_at DESC, w.created_at DESC"
+    rows = conn.execute(sql, params).fetchall()
+    return [dict(r) for r in rows]
+
+
+def rename_workspace(workspace_id: str, user_id: int, name: str) -> Optional[dict]:
+    conn = _get_connection()
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    cur = conn.execute(
+        "UPDATE workspaces SET name = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+        ((name or "未命名工作区")[:200], now, workspace_id, user_id),
+    )
+    conn.commit()
+    return get_workspace(workspace_id, user_id) if cur.rowcount > 0 else None
+
+
+def count_workspace_sessions(workspace_id: str, user_id: int) -> int:
+    conn = _get_connection()
+    row = conn.execute(
+        "SELECT COUNT(*) AS n FROM sessions WHERE workspace_id = ? AND user_id = ?",
+        (workspace_id, user_id),
+    ).fetchone()
+    return int(row["n"] if row else 0)
+
+
+def delete_workspace(workspace_id: str, user_id: int, force: bool = False) -> Optional[dict]:
+    """删除工作区记录；有会话时默认拒绝，force=True 连会话消息一起删。
+
+    文件清理由路由层负责（需要 project_root 与用户 public_id），数据库只删行。
+    """
+    conn = _get_connection()
+    w = get_workspace(workspace_id, user_id)
+    if not w:
+        return None
+    n = count_workspace_sessions(workspace_id, user_id)
+    if n and not force:
+        raise ValueError(f"工作区下还有 {n} 个会话，请先移走或选择连带删除")
+    if n and force:
+        conn.execute("DELETE FROM sessions WHERE workspace_id = ? AND user_id = ?",
+                     (workspace_id, user_id))
+    cur = conn.execute("DELETE FROM workspaces WHERE id = ? AND user_id = ?",
+                       (workspace_id, user_id))
+    conn.commit()
+    return {"workspace": w, "deleted_sessions": n if force else 0} if cur.rowcount else None
 
 
 def update_session_messages(session_id: str, messages: list, title: str = None, user_id: int = None) -> Optional[dict]:
@@ -873,8 +1122,14 @@ def update_session_messages(session_id: str, messages: list, title: str = None, 
         # 前端 DELETE /api/sessions/ 命中根路由而返回 405 Method Not Allowed，且会话无法被正常引用）
         _sid = session_id if session_id else str(uuid.uuid4())
         conn.execute(
-            "INSERT INTO sessions (id, user_id, title, messages, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (_sid, user_id, title or "新对话", messages_json, now, now)
+            "INSERT OR IGNORE INTO workspaces (id, user_id, name, kind, created_at, updated_at) "
+            "VALUES (?, ?, ?, 'single', ?, ?)",
+            (_sid, user_id, title or "未命名工作区", now, now),
+        )
+        conn.execute(
+            "INSERT INTO sessions (id, user_id, title, messages, workspace_id, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (_sid, user_id, title or "新对话", messages_json, _sid, now, now)
         )
         conn.commit()
         return get_session(_sid)
@@ -913,6 +1168,17 @@ def rename_session(session_id: str, title: str) -> Optional[dict]:
     return get_session(session_id)
 
 
+def set_session_pinned(session_id: str, user_id: int, pinned: bool) -> bool:
+    """置顶/取消置顶。必须在 WHERE 里带 user_id，避免越权改他人会话。"""
+    conn = _get_connection()
+    cur = conn.execute(
+        "UPDATE sessions SET pinned = ? WHERE id = ? AND user_id = ?",
+        (1 if pinned else 0, session_id, user_id),
+    )
+    conn.commit()
+    return cur.rowcount > 0
+
+
 def delete_session(session_id: str) -> bool:
     conn = _get_connection()
     cursor = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
@@ -925,9 +1191,13 @@ def search_sessions(user_id: int, query: str) -> list[dict]:
     import json
     like_q = f"%{query}%"
     rows = conn.execute(
-        "SELECT id, user_id, title, created_at, updated_at, messages FROM sessions "
-        "WHERE user_id = ? AND (title LIKE ? OR messages LIKE ?) "
-        "ORDER BY updated_at DESC LIMIT 50",
+        "SELECT s.id, s.user_id, s.title, s.created_at, s.updated_at, COALESCE(s.pinned, 0) AS pinned, "
+        "COALESCE(s.archived, 0) AS archived, COALESCE(s.sort_order, 0) AS sort_order, "
+        "COALESCE(NULLIF(s.workspace_id, ''), s.id) AS workspace_id, "
+        "COALESCE(w.name, '') AS workspace_name, COALESCE(w.kind, 'single') AS workspace_kind, s.messages "
+        "FROM sessions s LEFT JOIN workspaces w ON w.id = COALESCE(NULLIF(s.workspace_id, ''), s.id) "
+        "WHERE s.user_id = ? AND (s.title LIKE ? OR s.messages LIKE ?) "
+        "ORDER BY COALESCE(s.pinned, 0) DESC, s.updated_at DESC LIMIT 50",
         (user_id, like_q, like_q)
     ).fetchall()
     result = []
@@ -1059,7 +1329,7 @@ def resolve_model_config(user_id: int, entry_id: int = None, session_id: str = N
     # 模型与凭据：新两层结构
     active = None
     try:
-        from server import model_store
+        from server.stores import model as model_store
         active = model_store.resolve_active_model(
             user_id, entry_id=entry_id, session_id=session_id,
             include_hidden=include_hidden,
@@ -1084,28 +1354,34 @@ def resolve_model_config(user_id: int, entry_id: int = None, session_id: str = N
             "resolved_from": active.get("resolved_from", ""),
         })
     else:
-        # ===== 兜底：旧单模型字段（仅在两层结构里一个可用模型都没有时才会走到）=====
-        merged.update({k: v for k, v in global_cfg.items() if v not in (None, "")})
-        merged["config_type"] = "global"
-        if personal:
-            p_api_key = personal.get("api_key")
-            p_model = personal.get("model_name")
-            p_base = personal.get("base_url")
-            has_endpoint = bool(p_model not in (None, "")) or bool(p_base not in (None, ""))
-            for key in ("model_name", "base_url", "context_limit"):
-                val = personal.get(key)
-                if val not in (None, ""):
-                    merged[key] = val
-            if has_endpoint and p_api_key:
-                merged["api_key"] = p_api_key
-                merged["api_key_masked"] = personal.get("api_key_masked", "(未设置)")
-            else:
-                merged["api_key"] = global_cfg.get("api_key")
-                merged["api_key_masked"] = global_cfg.get("api_key_masked")
-            merged["config_type"] = "personal" if has_endpoint else "global"
-        merged["model_id"] = merged.get("model_name", "")
-        merged["display_name"] = merged.get("model_name", "")
-        merged["resolved_from"] = "legacy"
+        # 旧字段只在「从未迁移」的环境里兜底。迁移完成（legacy_migrated=1）后，
+        # 管理员删除全局模型就必须真的没有模型，不能从 model_configs 的旧字段捡回来。
+        if not (global_cfg.get("legacy_migrated") or personal.get("legacy_migrated")):
+            # ===== 兜底：旧单模型字段 =====
+            merged.update({k: v for k, v in global_cfg.items() if v not in (None, "")})
+            merged["config_type"] = "global"
+            if personal:
+                p_api_key = personal.get("api_key")
+                p_model = personal.get("model_name")
+                p_base = personal.get("base_url")
+                has_endpoint = bool(p_model not in (None, "")) or bool(p_base not in (None, ""))
+                for key in ("model_name", "base_url", "context_limit"):
+                    val = personal.get(key)
+                    if val not in (None, ""):
+                        merged[key] = val
+                if has_endpoint and p_api_key:
+                    merged["api_key"] = p_api_key
+                    merged["api_key_masked"] = personal.get("api_key_masked", "(未设置)")
+                else:
+                    merged["api_key"] = global_cfg.get("api_key")
+                    merged["api_key_masked"] = global_cfg.get("api_key_masked")
+                merged["config_type"] = "personal" if has_endpoint else "global"
+            merged["model_id"] = merged.get("model_name", "")
+            merged["display_name"] = merged.get("model_name", "")
+            merged["resolved_from"] = "legacy"
+        else:
+            merged["config_type"] = "none"
+            merged["resolved_from"] = ""
 
     if merged.get("thinking_mode") not in ("off", "low", "high", "max"):
         merged["thinking_mode"] = "low"
@@ -1305,7 +1581,8 @@ def get_user_skills(user_id: int, enabled_only: bool = False, skill_name: str = 
     where = " AND ".join(conditions)
     rows = conn.execute(
         f"SELECT id, user_id, skill_name, skill_content, skill_scripts, enabled, "
-        f"source, risk_level, confirmed_at, created_at, updated_at "
+        f"source, risk_level, confirmed_at, skill_version, code_hash, manifest_json, "
+        f"created_at, updated_at "
         f"FROM user_skills WHERE {where} ORDER BY skill_name",
         params
     ).fetchall()
@@ -1341,7 +1618,8 @@ def get_disabled_system_skills(user_id: int = None) -> set:
 def save_user_skill(user_id: int, skill_name: str, skill_content: str,
                     skill_scripts: str = "[]", enabled: int = 1,
                     source: str = None, risk_level: str = None,
-                    confirmed_at: str = None) -> dict:
+                    confirmed_at: str = None, skill_version: int = None,
+                    code_hash: str = None, manifest_json: str = None) -> dict:
     """创建或更新用户技能
 
     Args:
@@ -1377,6 +1655,15 @@ def save_user_skill(user_id: int, skill_name: str, skill_content: str,
         if confirmed_at is not None:
             fields.append("confirmed_at = ?")
             params.append(confirmed_at)
+        if skill_version is not None:
+            fields.append("skill_version = ?")
+            params.append(int(skill_version))
+        if code_hash is not None:
+            fields.append("code_hash = ?")
+            params.append(str(code_hash))
+        if manifest_json is not None:
+            fields.append("manifest_json = ?")
+            params.append(str(manifest_json))
         params.append(existing["id"])
         conn.execute(
             f"UPDATE user_skills SET {', '.join(fields)} WHERE id = ?",
@@ -1389,10 +1676,12 @@ def save_user_skill(user_id: int, skill_name: str, skill_content: str,
     else:
         conn.execute(
             "INSERT INTO user_skills (user_id, skill_name, skill_content, skill_scripts, "
-            "enabled, source, risk_level, confirmed_at, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "enabled, source, risk_level, confirmed_at, skill_version, code_hash, "
+            "manifest_json, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (user_id, skill_name, skill_content, skill_scripts, enabled,
-             source or "editor", risk_level or "low", confirmed_at, now, now)
+             source or "editor", risk_level or "low", confirmed_at,
+             int(skill_version or 1), str(code_hash or ""), str(manifest_json or "{}"), now, now)
         )
         conn.commit()
         return dict(conn.execute(
@@ -1476,3 +1765,86 @@ def update_user_skill(skill_id: int, skill_content: str = None,
     )
     conn.commit()
     return cursor.rowcount > 0
+
+# ==================== 用户自建智能体（个人能力池）====================
+# 与 user_skills 同一套隔离口径：user_id 必须是内部整数 db_id。
+# 通用能力池是 agent/profiles/*.yaml（只读），个人池是这张表；同名时个人
+# 覆盖通用，便于用户给内置角色改写成自己的版本，而不动系统文件。
+
+def get_user_agents(user_id: int, enabled_only: bool = False) -> list[dict]:
+    """取某用户自建的智能体列表（按名字排序）。"""
+    conn = _get_connection()
+    where = "user_id = ?"
+    if enabled_only:
+        where += " AND enabled = 1"
+    rows = conn.execute(
+        f"SELECT id, user_id, agent_name, description, system_prompt, "
+        f"assigned_skills, enabled, created_at, updated_at "
+        f"FROM user_agents WHERE {where} ORDER BY agent_name",
+        (user_id,),
+    ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["assigned_skills"] = json.loads(d.get("assigned_skills") or "[]")
+        except Exception:
+            d["assigned_skills"] = []
+        out.append(d)
+    return out
+
+
+def save_user_agent(user_id: int, agent_name: str, description: str,
+                    system_prompt: str, assigned_skills: list = None,
+                    enabled: int = 1) -> dict:
+    """新建或更新一个用户自建智能体。返回落库后的记录。"""
+    conn = _get_connection()
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    skills_json = json.dumps(list(assigned_skills or []), ensure_ascii=False)
+    row = conn.execute(
+        "SELECT id FROM user_agents WHERE user_id = ? AND agent_name = ?",
+        (user_id, agent_name),
+    ).fetchone()
+    if row:
+        conn.execute(
+            "UPDATE user_agents SET description=?, system_prompt=?, assigned_skills=?, "
+            "enabled=?, updated_at=? WHERE id=?",
+            (description or "", system_prompt or "", skills_json, int(enabled), now, row["id"]),
+        )
+        aid = row["id"]
+    else:
+        cur = conn.execute(
+            "INSERT INTO user_agents (user_id, agent_name, description, system_prompt, "
+            "assigned_skills, enabled, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+            (user_id, agent_name, description or "", system_prompt or "", skills_json,
+             int(enabled), now, now),
+        )
+        aid = cur.lastrowid
+    conn.commit()
+    r = conn.execute("SELECT * FROM user_agents WHERE id=?", (aid,)).fetchone()
+    d = dict(r)
+    d["assigned_skills"] = json.loads(d.get("assigned_skills") or "[]")
+    return d
+
+
+def delete_user_agent(user_id: int, agent_name: str) -> bool:
+    """删除用户自建智能体（只能删自己的，靠 user_id 条件保证隔离）。"""
+    conn = _get_connection()
+    cur = conn.execute(
+        "DELETE FROM user_agents WHERE user_id = ? AND agent_name = ?",
+        (user_id, agent_name),
+    )
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def toggle_user_agent(user_id: int, agent_name: str, enabled: bool) -> bool:
+    """切换用户自建智能体启用状态。"""
+    conn = _get_connection()
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    cur = conn.execute(
+        "UPDATE user_agents SET enabled=?, updated_at=? WHERE user_id=? AND agent_name=?",
+        (int(bool(enabled)), now, user_id, agent_name),
+    )
+    conn.commit()
+    return cur.rowcount > 0

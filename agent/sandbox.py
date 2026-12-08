@@ -510,32 +510,43 @@ class ToolSandbox:
             pass  # 日志写入失败不应影响主流程
 
     @staticmethod
-    def _rewrite_user_paths(code: str, user_id: int, tool_name: str = "") -> str:
-        """将代码中的 document_output 路径重写为用户专属目录 document_output/{user_id}。
+    def _rewrite_user_paths(code: str, user_id: int, tool_name: str = "",
+                            session_id: str = None) -> str:
+        """将代码中的 document_output 重写到「用户 + 会话」专属目录。
+
+        有 session_id 时写到 document_output/{uid}/sessions/{sid}/artifacts/，
+        没有则退回老口径 document_output/{uid}/（兼容独立调用/老测试）。
 
         实现要点：
         1. 单次正则替换，只匹配紧跟在引号后的 document_output，不会误伤变量名/注释。
-        2. 幂等：通过负向前瞻跳过已含 /{user_id} 的路径，避免重复注入。
+        2. 幂等：负向前瞻跳过已重写过的路径，避免重复注入。
         3. 安全网：重写后做语法校验，若破坏了原本合法的代码则回退原始代码。
 
         Args:
             code: 待执行的工具源码
-            user_id: 用户 ID
+            user_id: 用户 ID（实为 public_id）
             tool_name: 工具名（仅用于日志）
+            session_id: 会话 ID；给了就写进会话抽屉
 
         Returns:
             str: 重写后的代码；重写失败时返回原始代码
         """
         import re as _re
+        from agent.session_files import workspace_rel, valid_session_id
 
+        # v2：会话即工作区。产出统一落到 document_output/{uid}/workspaces/{sid}/，
+        # 应用文件在 apps/{app}/ 下，和它的 css/js 同目录，页面跳转用相对路径即可。
+        prefix = (workspace_rel(user_id, session_id)
+                  if valid_session_id(session_id)
+                  else os.path.join("document_output", str(user_id)))
         # (?P<q>['"])  引号
         # (?!/{uid}(?:/|(?P=q)))  已重写过则跳过
         # (?P<tail>/|(?P=q))  后接路径分隔符或闭合引号，确保是完整的目录名
         pattern = _re.compile(
-            rf"(?P<q>['\"])document_output(?!/{user_id}(?:/|(?P=q)))(?P<tail>/|(?P=q))"
+            rf"(?P<q>['\"])document_output(?!/{_re.escape(str(user_id))}(?:/|(?P=q)))(?P<tail>/|(?P=q))"
         )
         rewritten = pattern.sub(
-            lambda m: f"{m.group('q')}document_output/{user_id}{m.group('tail')}",
+            lambda m: f"{m.group('q')}{prefix.replace(os.sep, '/')}{m.group('tail')}",
             code,
         )
         if rewritten == code:
@@ -557,7 +568,9 @@ class ToolSandbox:
         return rewritten
 
     def execute(self, code: str, params: dict, timeout: int = 30, user_id: int = None,
-                 public_id: str = None, tool_name: str = "", allow_network: bool = False) -> str:
+                 public_id: str = None, tool_name: str = "", allow_network: bool = False,
+                 session_id: str = None, user_secrets: dict = None,
+                 execution_profile: dict = None) -> str:
         import time as _time
         _start = _time.time()
         code_preview = code[:100].replace("\n", " ") + ("..." if len(code) > 100 else "")
@@ -565,10 +578,26 @@ class ToolSandbox:
         # 文件隔离目录以对外不透明 public_id 命名；未提供时回退到整数 user_id
         _file_owner = public_id if public_id is not None else user_id
         if _file_owner is not None:
-            code = self._rewrite_user_paths(code, _file_owner, tool_name)
-        wrapper = self._build_wrapper(code, params, user_id=_file_owner, allow_network=allow_network)
+            code = self._rewrite_user_paths(code, _file_owner, tool_name, session_id)
         base_dir = os.path.dirname(os.path.abspath(__file__))
         project_root = os.path.dirname(base_dir)
+        # run_command 的默认目录必须是当前会话工作区，不是系统临时目录。
+        # 临时目录里也会出现 .AddressBookLocks 之类的 macOS 文件，模型很容易
+        # 把 ls 的输出误认成用户主目录，进而编造“写到了 /Users/xxx”。
+        default_cwd = ""
+        if public_id and session_id:
+            try:
+                from agent.session_files import workspace_dir as _ws_dir
+                _ws = _ws_dir(project_root, str(public_id), str(session_id))
+                if os.path.isdir(_ws):
+                    default_cwd = _ws
+            except Exception:
+                default_cwd = ""
+        wrapper = self._build_wrapper(
+            code, params, user_id=_file_owner, allow_network=allow_network,
+            default_cwd=default_cwd, user_secrets=user_secrets,
+            execution_profile=execution_profile,
+        )
 
         subprocess_env = {
             "PATH": self._system_path(os.path.dirname(self.venv_python)),
@@ -587,13 +616,44 @@ class ToolSandbox:
             if key in os.environ:
                 subprocess_env[key] = os.environ[key]
 
+        _use_docker = False
         try:
-            proc = subprocess.run(
-                [self.venv_python, "-c", wrapper],
-                capture_output=True, text=True, timeout=timeout,
-                cwd=project_root,
-                env=subprocess_env,
-            )
+            from agent import skill_docker
+            _profile_runtime = str((execution_profile or {}).get("runtime") or "python").lower()
+            _dmode = skill_docker.mode()
+            if _dmode in ("docker", "require") or _profile_runtime == "docker":
+                if skill_docker.should_use_docker(execution_profile):
+                    _use_docker = True
+                elif _dmode in ("docker", "require") or _profile_runtime == "docker":
+                    return ("[沙箱配置错误] 该 Skill 要求 Docker 隔离，但 Docker 或镜像不可用；"
+                            "请先执行 bash scripts/build_skill_sandbox.sh")
+        except Exception as e:
+            logger.warning(f"Docker Skill runtime 不可用: {e}")
+        try:
+            if _use_docker:
+                from agent import skill_docker
+                _mounts = [(project_root, "ro")]
+                _user_doc = os.path.join(project_root, "document_output", str(_file_owner or 0))
+                if _file_owner is not None and os.path.isdir(_user_doc):
+                    _mounts.append((_user_doc, "rw"))
+                _user_skill = os.path.join(project_root, "agent", "skills", "user",
+                                           str(_file_owner or 0))
+                if os.path.isdir(_user_skill):
+                    _mounts.append((_user_skill, "rw"))
+                _mounts.append((os.path.realpath(tempfile.gettempdir()), "rw"))
+                proc = skill_docker.run(
+                    wrapper, timeout=timeout, profile=execution_profile or {},
+                    mounts=_mounts,
+                    workdir=(default_cwd if default_cwd and os.path.isdir(default_cwd) else "/tmp"),
+                    memory_mb=int(((execution_profile or {}).get("limits") or {}).get("memory_mb") or 512),
+                )
+            else:
+                proc = subprocess.run(
+                    [self.venv_python, "-c", wrapper],
+                    capture_output=True, text=True, timeout=timeout,
+                    cwd=project_root,
+                    env=subprocess_env,
+                )
             if proc.returncode != 0:
                 stdout = proc.stdout.strip()
                 stderr = proc.stderr.strip()
@@ -648,7 +708,9 @@ class ToolSandbox:
         # 不出来。shutil 的文件级操作走已挂钩的 open/os.*，天然受文件边界约束；
         # rmtree 在 wrapper 里单独加了写白名单守卫（见 _safe_shutil_rmtree）。
         "subprocess", "ctypes",
-        "requests", "popen", "signal", "pty",
+        # requests 不再整包禁用：网络由 profile 的域名 allowlist + getaddrinfo 钩子控制，
+        # 禁 import 只会让正常 API Skill 直接失败，不增加真实边界。
+        "popen", "signal", "pty",
         "fcntl", "posix", "grp", "pwd", "spwd", "crypt",
         "multiprocessing", "asyncio", "select", "selectors",
         "smtplib", "imaplib", "poplib", "ftplib", "telnetlib",
@@ -753,7 +815,10 @@ class ToolSandbox:
             lines.append(''.join(current))
         return lines
 
-    def _build_wrapper(self, code: str, params: dict, user_id: int = None, allow_network: bool = False) -> str:
+    def _build_wrapper(self, code: str, params: dict, user_id: int = None,
+                       allow_network: bool = False, default_cwd: str = "",
+                       user_secrets: dict = None,
+                       execution_profile: dict = None) -> str:
         safe_imports = ", ".join(sorted(self._SAFE_MODULES))
         blocked_list = json.dumps(sorted(self._BLOCKED_MODULES))
         params_json = json.dumps(params, ensure_ascii=False)
@@ -771,7 +836,34 @@ class ToolSandbox:
         workbuddy_dir = os.path.realpath(os.path.join(project_root, ".workbuddy"))
         user_workbuddy = os.path.realpath(os.path.expanduser("~/.workbuddy"))
 
-        write_allowed = sorted({user_doc, tmpdir, user_skill_dir, os.path.realpath("/tmp")})
+        _profile = execution_profile if isinstance(execution_profile, dict) else {}
+        _pcaps = (_profile.get("capabilities") or {}) if _profile else {}
+        _pfiles = (_pcaps.get("files") or {}) if _pcaps else {}
+        _pwrite = _pfiles.get("write")
+        if isinstance(_pwrite, list):
+            _roots = set()
+            for _tok in _pwrite:
+                if _tok == "workspace":
+                    _roots.add(user_doc)
+                elif _tok == "skill_dir":
+                    _roots.add(user_skill_dir)
+                elif _tok == "tmp":
+                    _roots.add(tmpdir)
+                    _roots.add(os.path.realpath("/tmp"))
+            write_allowed = sorted(_roots | {tmpdir, os.path.realpath("/tmp")})
+        else:
+            write_allowed = sorted({user_doc, tmpdir, user_skill_dir, os.path.realpath("/tmp")})
+        _allow_delete = bool(_pfiles.get("delete", True)) if _pfiles else True
+        # Python subprocess 只在 Docker 运行时允许：host 上放开等于绕过全部 Python
+        # 文件/网络钩子；Docker 的 namespace + read-only rootfs 才是边界。
+        _runner_env = (os.environ.get("SKILL_SANDBOX") or "").strip().lower()
+        _runtime = str((_profile.get("runtime") or "")).lower()
+        _allow_subprocess = bool(((_pcaps.get("subprocess") or {}).get("allowed")))
+        _allow_subprocess = _allow_subprocess and (_runtime == "docker" or _runner_env in ("docker", "require"))
+        _blocked_for_run = set(self._BLOCKED_MODULES)
+        if _allow_subprocess:
+            _blocked_for_run.discard("subprocess")
+        blocked_list = json.dumps(sorted(_blocked_for_run))
         home_dir = os.path.realpath(os.path.expanduser("~"))
         current_user = os.path.basename(home_dir)
         # 当前用户 home 下的敏感目录仍禁止沙箱读取（防密钥/凭证外泄）
@@ -816,7 +908,12 @@ class ToolSandbox:
         audit_log = os.path.join(logs_dir, "sandbox_audit.log")
         # 网络出口白名单（逗号分隔主机后缀）；为空则沙箱内全部外联被拒绝。
         # allow_network=True 时设为 "*"，放行该可信工具的所有外联（仍保留文件/导入隔离）。
-        net_allow = "*" if allow_network else os.environ.get("SANDBOX_NETWORK_ALLOWLIST", "")
+        if _pcaps:
+            _pnet = _pcaps.get("network") or {}
+            _domains = [str(d).strip() for d in (_pnet.get("domains") or []) if str(d).strip()]
+            net_allow = ",".join(_domains)
+        else:
+            net_allow = "*" if allow_network else os.environ.get("SANDBOX_NETWORK_ALLOWLIST", "")
 
         wrapper = (
             f"import {safe_imports}\n"
@@ -840,7 +937,18 @@ class ToolSandbox:
         from agent.tool_secrets import get_tool_secrets
         _secrets = get_tool_secrets()
         secrets_json = json.dumps(_secrets.get_all_raw(), ensure_ascii=False)
+        _declared_secrets = list((_pcaps.get("secrets") or [])) if _pcaps else []
+        if _pcaps:
+            _allowed_secrets = set(_declared_secrets)
+            user_secrets = {k: v for k, v in (user_secrets or {}).items()
+                            if k in _allowed_secrets}
         wrapper += f"_TOOL_SECRETS = json.loads({json.dumps(secrets_json)})\n"
+        # 个人密钥按用户注入；只给用户技能声明的需要项（当前由 user_tools 过滤）。
+        # 脚本通过 get_user_secret(name) 读取，值不会进命令行、审批参数或日志。
+        _user_secrets_json = json.dumps(user_secrets or {}, ensure_ascii=False)
+        wrapper += f"_USER_SECRETS = json.loads({json.dumps(_user_secrets_json)})\n"
+        wrapper += ("def get_user_secret(name):\n"
+                    "    return str(_USER_SECRETS.get(str(name), ''))\n")
 
         wrapper += (
             f"_BLOCKED = set({blocked_list})\n"
@@ -908,6 +1016,9 @@ class ToolSandbox:
             f"_HOME = {json.dumps(home_dir)}\n"
             f"_CURRENT_USER = {json.dumps(current_user)}\n"
             f"_SB_NET_ALLOW = {json.dumps(net_allow)}\n"
+            f"_SB_ALLOW_DELETE = {bool(_allow_delete)!r}\n"
+            f"_SB_ALLOW_SUBPROCESS = {bool(_allow_subprocess)!r}\n"
+            f"_SB_MEMORY_MB = {json.dumps(int(((_profile.get('limits') or {}).get('memory_mb')) or 512))}\n"
             "def _sb_audit(event, detail):\n"
             "    try:\n"
             "        import time as _t\n"
@@ -1120,7 +1231,7 @@ class ToolSandbox:
             "}\n"
             # 受控命令执行（命令白名单，默认禁用 rm/sudo/dd 等危险命令）
             f"_ALLOWED_CMDS = set({allowed_cmds})\n"
-            f"_DEFAULT_CWD = {json.dumps(tmpdir)}\n"
+            f"_DEFAULT_CWD = {json.dumps(default_cwd or tmpdir)}\n"
             "def run_command(cmd, cwd=None, timeout=30):\n"
             "    import shlex as _shlex\n"
             "    _parts = _shlex.split(cmd) if isinstance(cmd, str) else list(cmd)\n"
@@ -1181,7 +1292,7 @@ class ToolSandbox:
             # 内存限制（Unix 系统，512MB）
             "try:\n"
             "    import resource as _resource\n"
-            "    _limit = 512 * 1024 * 1024\n"
+            "    _limit = int(_SB_MEMORY_MB) * 1024 * 1024\n"
             "    _resource.setrlimit(_resource.RLIMIT_AS, (_limit, _limit))\n"
             "except (ImportError, ValueError):\n"
             "    pass\n"

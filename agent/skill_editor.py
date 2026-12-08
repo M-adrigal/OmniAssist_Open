@@ -27,11 +27,32 @@ import shutil
 import time
 
 from agent.logger import get_logger
+from agent import skill_manifest as _manifest
 logger = get_logger("skill_editor")
 
 # 技能根目录
 _SKILLS_ROOT = os.path.join(os.path.dirname(__file__), "skills")
 _USER_SKILLS_DIR = os.path.join(_SKILLS_ROOT, "user")
+
+
+def system_skill_names() -> set:
+    """系统技能目录下的技能名（磁盘为准，不依赖 server 层的注册表）。
+
+    用于拦住「用户技能与系统技能重名」：HTTP 上传/新建接口早就拒绝同名，
+    但 Agent 走的 create_user_skill 没有这道检查 —— 实测用户能建出一个
+    名字叫 document 的用户技能，技能面板里出现两个同名项，上下文注入与
+    工具发现也会出现两套说明。两边口径必须一致。
+    """
+    names = set()
+    try:
+        for d in os.listdir(_SKILLS_ROOT):
+            if d in ("user", "__pycache__") or d.startswith("."):
+                continue
+            if os.path.isfile(os.path.join(_SKILLS_ROOT, d, "SKILL.md")):
+                names.add(d)
+    except OSError:
+        pass
+    return names
 
 
 def _get_user_dir(user_id: int) -> str:
@@ -149,7 +170,8 @@ def _prepare_scripts(tools: list) -> tuple:
     return prepared, ""
 
 
-def create_user_skill(user_id: int, name: str, skill_md: str, tools: list = None) -> dict:
+def create_user_skill(user_id: int, name: str, skill_md: str, tools: list = None,
+                      manifest: dict = None) -> dict:
     """创建用户 Skill
 
     Args:
@@ -166,6 +188,11 @@ def create_user_skill(user_id: int, name: str, skill_md: str, tools: list = None
     safe_name = _sanitize_name(name)
     if not safe_name:
         return {"success": False, "message": "Skill 名称无效，请使用英文标识"}
+    # 与系统技能同名会造出两份同名技能（面板、上下文、工具说明各两套）。
+    # HTTP 接口有这道门禁，Agent 工具之前没有，这里补齐。
+    if safe_name in system_skill_names():
+        return {"success": False,
+                "message": f"'{safe_name}' 与系统技能同名，请换一个名字（如 {safe_name}_custom）"}
 
     # 保存前校验 SKILL.md 格式（不合法则不落盘）
     valid, vmsg = validate_skill_md(skill_md)
@@ -198,10 +225,22 @@ def create_user_skill(user_id: int, name: str, skill_md: str, tools: list = None
         with open(os.path.join(scripts_dir, f"{t_name}.py"), 'w', encoding='utf-8') as f:
             f.write(code)
 
+    # 平台能力清单放 sidecar：SKILL.md 保持 Agent Skills 原样，导出给其它系统
+    # 时可按 portable 模式完全不带这个文件。
+    _scripts_for_hash = [{"name": n, "source": c} for n, c in prepared]
+    mf = _manifest.normalize_manifest(manifest or _manifest.default_manifest(safe_name, skill_md, _scripts_for_hash),
+                                      skill_name=safe_name)
+    if manifest:
+        mf["version"] = max(1, int(mf.get("version") or 1))
+    mf = _manifest.save_manifest(skill_dir, mf, skill_md, _scripts_for_hash)
+
     return {
         "success": True,
         "message": f"Skill '{safe_name}' 创建成功，包含 {len(prepared)} 个工具",
         "path": skill_dir,
+        "version": mf.get("version", 1),
+        "manifest": mf,
+        "manifest_summary": _manifest.summary(mf),
         # 表同步结果（磁盘是真相源，表是索引；同步失败不影响创建本身）
         "db_sync": _sync_to_db(user_id, safe_name),
     }
@@ -220,7 +259,8 @@ def _sync_to_db(user_id: int, safe_name: str) -> dict:
         return {"ok": False, "reason": str(e)}
 
 
-def update_user_skill(user_id: int, name: str, skill_md: str = None, tools: list = None) -> dict:
+def update_user_skill(user_id: int, name: str, skill_md: str = None, tools: list = None,
+                      manifest: dict = None) -> dict:
     """更新用户 Skill
 
     Args:
@@ -246,6 +286,25 @@ def update_user_skill(user_id: int, name: str, skill_md: str = None, tools: list
         if not valid:
             logger.warning(f"更新 Skill 校验未通过 (user={user_id}, name={safe_name}): {vmsg}")
             return {"success": False, "message": f"SKILL.md 校验未通过: {vmsg}"}
+
+    # 先在改动前读取旧 manifest：否则写完新代码再 load 会被“代码变了”识别成
+    # 一次额外版本升级，导致 1→3 跳号。
+    try:
+        _old_md = open(os.path.join(skill_dir, "SKILL.md"), encoding="utf-8").read()
+    except Exception:
+        _old_md = ""
+    _old_scripts = []
+    _old_scripts_dir = os.path.join(skill_dir, "scripts")
+    if os.path.isdir(_old_scripts_dir):
+        for _fn in sorted(os.listdir(_old_scripts_dir)):
+            if _fn.endswith(".py") and not _fn.startswith("_"):
+                try:
+                    _old_scripts.append({"name": _fn[:-3], "source": open(
+                        os.path.join(_old_scripts_dir, _fn), encoding="utf-8",
+                        errors="replace").read()})
+                except Exception:
+                    pass
+    _base_manifest, _merr = _manifest.load_manifest(skill_dir, safe_name, _old_md, _old_scripts)
 
     updated = []
 
@@ -274,7 +333,26 @@ def update_user_skill(user_id: int, name: str, skill_md: str = None, tools: list
     if not updated:
         return {"success": False, "message": "未提供任何更新内容"}
 
+    # 版本/哈希：任何更新都让旧信任失效；manifest 只在用户显式提交时替换，
+    # 否则保留原能力声明（避免“改一下说明就悄悄丢掉网络/密钥声明”）。
+    with open(os.path.join(skill_dir, "SKILL.md"), "r", encoding="utf-8") as f:
+        _md = f.read()
+    _scripts_for_hash = []
+    _scripts_dir = os.path.join(skill_dir, "scripts")
+    if os.path.isdir(_scripts_dir):
+        for _fn in sorted(os.listdir(_scripts_dir)):
+            if _fn.endswith(".py") and not _fn.startswith("_"):
+                with open(os.path.join(_scripts_dir, _fn), "r", encoding="utf-8",
+                          errors="replace") as f:
+                    _scripts_for_hash.append({"name": _fn[:-3], "source": f.read()})
+    _base = manifest if isinstance(manifest, dict) else _base_manifest
+    _base = _manifest.normalize_manifest(_base, skill_name=safe_name)
+    _mf = _manifest.bump_version(_base, _md, _scripts_for_hash)
+    _mf = _manifest.save_manifest(skill_dir, _mf, _md, _scripts_for_hash)
+
     return {"success": True, "message": f"Skill '{safe_name}' 已更新：{', '.join(updated)}",
+            "version": _mf.get("version", 1), "manifest": _mf,
+            "manifest_summary": _manifest.summary(_mf),
             "db_sync": _sync_to_db(user_id, safe_name)}
 
 

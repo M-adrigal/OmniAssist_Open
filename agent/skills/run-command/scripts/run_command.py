@@ -22,7 +22,7 @@
 import json
 
 
-def execute(command: str, timeout: int = 30) -> str:
+def execute(command: str = "", timeout: int = 30, commands: list = None) -> str:
     """在隔离沙箱中执行一条 shell 命令并返回其输出。
 
     Args:
@@ -33,11 +33,30 @@ def execute(command: str, timeout: int = 30) -> str:
                  本工具不是 shell：不支持管道 |、重定向 >、&& 串联；cd 请用 cwd 参数。
                  路径参数只能用相对路径（相对 cwd），禁止 /tmp 这类绝对路径。
         timeout: 命令超时时间（秒），默认 30，最大 120。
+        commands: 兼容参数；模型传数组时逐条执行（终端工具同名参数的历史误用）。
 
     Returns:
         JSON 字符串，包含 command、output（stdout+stderr 合并，截断至 8000 字符）、
         以及出错时的 error 字段。
     """
+    # 兼容模型把终端工具的 commands 数组误传给本工具的情况：
+    # 逐条执行并返回 results，不要让一次 TypeError 把整题判成参数错误。
+    if not command and commands:
+        items = commands if isinstance(commands, (list, tuple)) else [commands]
+        results = []
+        for item in items:
+            cmd = str(item or "").strip()
+            if not cmd:
+                continue
+            try:
+                results.append({"command": cmd,
+                                "output": run_command(cmd, timeout=max(1, min(int(timeout), 120)))})
+            except Exception as e:
+                results.append({"command": cmd, "error": f"{type(e).__name__}: {e}"})
+        return json.dumps({"commands": [x["command"] for x in results],
+                           "results": results}, ensure_ascii=False)
+    if not command:
+        return json.dumps({"command": "", "error": "缺少 command 参数"}, ensure_ascii=False)
     try:
         _timeout = max(1, min(int(timeout), 120))
         out = run_command(command, timeout=_timeout)

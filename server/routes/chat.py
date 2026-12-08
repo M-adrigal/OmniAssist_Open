@@ -1,17 +1,32 @@
+"""聊天路由：HTTP/SSE 入口 + ReAct 循环。
+
+实现按职责拆到了 server/chat/：
+  events / tasks / deps / files          无业务状态的叶子
+  turn / persistence / commands / search 本轮上下文、落库、命令、搜索
+  streaming                              流式解析与线程池桥接
+本文件只保留三件事：请求校验与任务桥接（5 个端点）、审批分类（_classify_tool_calls）、
+以及主循环 _stream_chat（约 1,100 行，下一步拆 server/chat/loop.py）。
+
+⚠️ 这里的导入同时充当 re-export：server/main.py、routes/sessions.py、memory.py、
+avatar.py、approval.py 与 tests/test_* 仍从 server.routes.chat 取这些名字。
+"""
+
 import asyncio
-import base64
 import json
 import os
 import re
 import time
 import threading
 import uuid
+import zlib
 from functools import partial
-from datetime import datetime
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from server.models import ChatRequest
-from agent.intent_keywords import select_tools_by_intent
+from agent.intent_router import (
+    classify as _classify_intent, select_tools as _select_tools_by_verdict,
+    forbids_tools as _user_forbids_tools,
+)
 from agent.model_gateway import ModelGateway, thinking_mode_to_flags
 from agent.logger import get_logger, set_context, clear_context
 from agent.parallel_executor import ParallelToolExecutor, execute_gated
@@ -29,17 +44,78 @@ logger = get_logger("chat")
 # 安全限制
 MAX_MESSAGE_LENGTH = 10000      # 单条消息最大字符数
 
-# 客户端断开后，后台任务再运行多少秒就自动取消（宽限期内重连则取消倒计时）。
-# 默认 60s：覆盖「刷新页面」的重连间隔；0 = 关闭自动停止，回到「跑完为止」旧行为。
-# 取消走与手动 /stop 相同的路径：已生成内容按「中断」落库，不会凭空丢失。
-_STREAM_STOP_GRACE = max(0, int(os.environ.get("AGENT_STREAM_STOP_GRACE", "60")))
 MAX_SESSION_TITLE_LENGTH = 200  # 会话标题最大字符数
 
+# 生成应用时的视觉方向池：解决「每个应用都是深色底 + 蓝紫径向渐变」。
+# 每轮按 session_id + 历史长度取一个方向，同一轮稳定、不同轮/不同会话会换。
+_APP_VISUAL_DIRECTIONS = (
+    "浅色纸感：米白/暖灰底，深墨文字，细边框与留白，不要渐变光斑。",
+    "极简单色：纯白或纯黑底 + 一个高饱和强调色，大量留白，硬边界，不要装饰性渐变。",
+    "深色单色科技：炭黑底 + 青绿或琥珀单色强调，细网格/噪点纹理，不要蓝紫大光斑。",
+    "暖色复古：奶油、砖红、橄榄绿，衬线标题，轻微纸张纹理，避免冷色霓虹。",
+    "冷色编辑风：雾蓝/灰蓝底，深蓝文字，杂志式分栏与细线分隔，不要发光渐变。",
+    "高对比霓虹：黑底 + 荧光黄/青单色，粗硬边框，少量高亮，不要柔和径向渐变。",
+    "玻璃拟态：浅色或中性底 + 半透明卡片与模糊，强调色避开默认蓝紫。",
+    "自然大地色：沙色、苔绿、赤陶，圆角与柔和阴影，像实体材料而不是科技大屏。",
+    "杂志排版：黑白为主 + 一个品牌色，大标题、严格网格、细线分隔，少用阴影。",
+    "手绘涂鸦：纸张纹理、手写字体、胶带/贴纸和歪斜边框，颜色像马克笔。",
+    "赛博终端：黑底、等宽字、荧光绿/琥珀、扫描线与命令行式布局。",
+    "日系清新：白/浅木色底、低饱和绿/蓝、细线与大量留白，轻轻一层纹理。",
+    "奢华暗金：深棕/黑底、香槟金、衬线标题、细金线和低对比阴影。",
+    "孟菲斯波普：高饱和撞色、几何色块、粗黑边、错位阴影，拒绝性冷淡。",
+    "数据仪表盘：深海军蓝/石墨底、单色数据强调、网格和等宽数字，信息密度高。",
+    "水彩柔光：低饱和水彩晕染、圆角、留白和轻阴影，避免硬边与纯黑。",
+)
+
+# 用户明确提到风格/配色/背景时，种子只能让路：系统提示里先声明「以用户为准」。
+_STYLE_HINT_RE = re.compile(
+    r"(风格|配色|颜色|色调|背景|壁纸|深色|浅色|暗色|亮色|黑色|白色|蓝色|绿色|红色|紫色|金色|"
+    r"简约|极简|复古|赛博|科技|可爱|卡通|手绘|杂志|玻璃|霓虹|像素|水彩|大地色|莫兰迪|"
+    r"孟菲斯|暗黑|明亮|渐变|纹理|主题|dark|light|minimal|retro|neon|pastel|gradient|theme|style)",
+    re.I,
+)
+
 from server.routes.auth import get_current_user
-from server.approval_store import approval_store
-from server.trust_store import trust_store, audit_log
+from server.stores.approval import approval_store
+from server.stores.trust import trust_store, audit_log
 from server.database import resolve_model_config
 from server.agent_audit import agent_audit
+
+from server.chat.commands import _handle_command
+from server.chat.deps import _run_sync, get_dependencies, get_session_store
+from server.chat.events import (
+    _MAX_ANSWER, _MAX_SEARCH, _MAX_THOUGHT, _MAX_TOOL_RESULT,
+    _content_to_text, _mask_tool_args, _redact_secrets,
+    _sanitize_messages, _sanitize_search, _sanitize_tool_call, sse,
+)
+from server.chat.files import (
+    _build_existing_output_files_prompt, _build_image_blocks,
+    _collect_new_output_files, _snapshot_output_files, _snapshot_output_state,
+    _split_output_images,
+)
+from server.chat.persistence import (
+    _compress_if_needed, _generate_title, _load_session_messages,
+    _persist_messages, _post_process_done, _save_assistant_message_immediate,
+    _save_session_messages, _save_user_message_immediate,
+)
+from server.chat.search import (
+    SCENARIO_CONFIG, _classify_query, _do_web_search, _do_web_search_deepseek,
+)
+from server.chat.streaming import (
+    LLMIdleTimeout, _build_mcp_prompt, _extract_cached_tool_context,
+    _split_thinking, _stream_llm_async,
+)
+from server.chat.tasks import (
+    SessionTask, cleanup_old_tasks, get_all_task_statuses, get_running_task,
+    remove_running_task, set_running_task,
+)
+from server.chat.turn import (
+    _build_doc_index_prompt, _build_skill_context, _build_upload_index_prompt,
+    _collect_selected_agents,
+    _collect_selected_skills, _context_messages, _filter_disabled_tools,
+    _focus_skill_names, _get_disabled_skills, _is_admin_user,
+    _resolve_llm_client, _select_round_documents, _select_round_images,
+)
 
 
 def _is_role_exempt(user_id: int) -> bool:
@@ -54,20 +130,49 @@ def _is_role_exempt(user_id: int) -> bool:
     except Exception:
         return False
 
-# 参数脱敏：密钥类字段不展示明文，超长字符串截断
-_SECRET_KEY_HINTS = ("password", "secret", "key", "token", "api_key", "apikey", "credential")
+
+def _skill_manifest_summary(skill: dict) -> str:
+    try:
+        from agent import skill_manifest
+        return skill_manifest.summary((skill or {}).get("manifest") or {})
+    except Exception:
+        return ""
 
 
-def _mask_tool_args(name: str, args: dict) -> dict:
-    masked = {}
-    for k, v in (args or {}).items():
-        if any(h in str(k).lower() for h in _SECRET_KEY_HINTS):
-            masked[k] = "******"
-        elif isinstance(v, str) and len(v) > 300:
-            masked[k] = v[:300] + f"... (截断，共 {len(v)} 字符)"
-        else:
-            masked[k] = v
-    return masked
+def _approval_detail(tool: str, args: dict, workspace: str = "") -> str:
+    """审批卡的人类可读上下文；不改变权限判断，只把“参数”翻译成“要做什么”。"""
+    try:
+        if tool in ("terminal_run", "terminal_write", "terminal_close"):
+            cmds = args.get("commands") or args.get("command") or args.get("data") or ""
+            if isinstance(cmds, (list, tuple)):
+                cmd_text = "；".join(str(x) for x in cmds)
+            else:
+                cmd_text = str(cmds)
+            cmd_text = cmd_text.replace("\n", " ").strip()
+            if len(cmd_text) > 180:
+                cmd_text = cmd_text[:180] + "…"
+            try:
+                from server.terminal_policy import classify_terminal_commands
+                _p = classify_terminal_commands(cmds, workspace=workspace)
+                reason = _p.get("reason") or ""
+            except Exception:
+                reason = ""
+            return "执行位置：会话终端" + (f"（{reason}）" if reason else "") + \
+                (f"；命令：{cmd_text}" if cmd_text else "")
+        if tool in ("u1__query_weather", "query_weather"):
+            city = args.get("city", "")
+            days = args.get("days", 7)
+            mode = args.get("mode", "all")
+            return f"技能：和风天气；城市 {city}；{days} 天；模式 {mode}（沙箱内执行）"
+        if tool.endswith("delete_user_skill") or tool == "delete_user_skill":
+            return f"删除技能：{args.get('name', '')}（会移入可恢复备份，但当前会话看不到它）"
+        if tool.endswith("declare_secret"):
+            return f"声明待填写密钥：{args.get('key_name', '')}；值必须由用户填写"
+        if tool in ("run_command",):
+            return "在隔离沙箱中执行命令（不直接访问宿主家目录/数据库）"
+    except Exception:
+        pass
+    return ""
 
 
 def _approval_signature(name: str, args: dict) -> str:
@@ -80,8 +185,30 @@ def _approval_signature(name: str, args: dict) -> str:
     return f"{name}:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
+
+
+
+# 访问范围硬边界：只读模式不给写/执行工具；工作区模式不给管理员/宿主机诊断工具。
+_READ_BLOCK_PREFIXES = (
+    "save_", "run_command", "terminal_run", "terminal_write", "terminal_close", "terminal_",
+    "compose_image", "screenshot_app", "use_vendor", "browser_click",
+    "browser_screenshot", "create_", "update_", "delete_", "restore_",
+    "cleanup_", "install_", "mcp_add", "diag_",
+)
+_WORKSPACE_BLOCK_PREFIXES = ("diag_", "mcp_add", "restart_")
+
+
+def _tool_in_access_scope(name: str, mode: str, is_admin: bool) -> bool:
+    n = str(name or "")
+    if mode == "read":
+        return not any(n.startswith(p) for p in _READ_BLOCK_PREFIXES)
+    if mode == "workspace":
+        return not any(n.startswith(p) for p in _WORKSPACE_BLOCK_PREFIXES)
+    return is_admin
+
+
 def _classify_tool_calls(registry, tool_calls, session_id: str, user_id: int,
-                         iteration: int = None) -> tuple:
+                         iteration: int = None, workspace: str = None) -> tuple:
     """把本轮工具调用分为（免审批， 待审批）两类。
 
     规则：
@@ -105,11 +232,54 @@ def _classify_tool_calls(registry, tool_calls, session_id: str, user_id: int,
         # 所以先用注册表的解析函数换回键，再做风险判定；签名仍用短名字
         # （同一个人在同一个会话里，短名字就是唯一身份，换了反而会让「批准过的」失效）。
         _tkey = _resolve_tool_name(registry, _tname, user_id)
+        # 终端快速通道（2026-12-01 放宽）：
+        # - 工作区内写文件 / 跑 node/python / cat > .scratch/x / cp / mkdir 等
+        #   生成与验证动作直接放行，不再几十次点「允许」；
+        # - 删除、安装依赖、联网、提权、越出工作区、后台常驻仍走审批；
+        # - terminal_write 只是向已启动的 PTY 写输入，除高危字样外也放行。
+        if _tname in ("terminal_run", "terminal_write"):
+            try:
+                if _tname == "terminal_run":
+                    from server.terminal_policy import classify_terminal_commands
+                    _policy = classify_terminal_commands(
+                        _targs.get("commands") or _targs.get("command") or "",
+                        workspace=workspace,
+                    )
+                else:
+                    from server.terminal_policy import classify_terminal_write
+                    _policy = classify_terminal_write(_targs.get("data"), workspace)
+            except Exception as e:
+                _policy = {"auto_approve": False, "reason": f"策略判定失败: {e}"}
+            if _policy.get("auto_approve"):
+                _safe.append({"tc": tc, "name": _tname, "args": _targs})
+                continue
         if registry.blocks_during_stream(_tkey):
             _pending.append({"tc": tc, "name": _tname, "key": _tkey, "args": _targs,
                              "sig": _approval_signature(_tname, _targs),
                              "selfharm": True})
             continue
+        # 用户勾选「本轮同类后续都允许」后，只对非高危工具放行；
+        # terminal_run / 删除 / 安装 / 联网类不进入这个范围。
+        if (not registry.blocks_during_stream(_tkey)
+                and _tname not in ("terminal_run", "terminal_write", "terminal_close")
+                and not _tname.startswith(("delete_", "install_", "restart_"))
+                and (approval_store.is_scope_allowed(session_id, user_id, _tname)
+                     or approval_store.is_scope_allowed(session_id, user_id, _tkey))):
+            _safe.append({"tc": tc, "name": _tname, "args": _targs})
+            continue
+        _tool_meta = registry.tools.get(_tkey, {}) if hasattr(registry, "tools") else {}
+        _skill_meta = (_tool_meta or {}).get("skill") if isinstance(_tool_meta, dict) else None
+        if _skill_meta:
+            try:
+                from server.stores import skill_trust
+                if skill_trust.is_trusted(
+                        user_id, _skill_meta.get("name", ""),
+                        _skill_meta.get("version", 1), _skill_meta.get("code_hash", "")):
+                    _safe.append({"tc": tc, "name": _tname, "args": _targs})
+                    continue
+            except Exception as e:
+                logger.warning(f"读取 Skill 信任失败（按未信任处理）: {e}")
+
         if registry.needs_approval(_tkey, _targs):
             # 「同工具+同参数」本会话已批准过 → 不再重复打扰。
             # 批量场景（同一脚本逐个文件跑）用户批一次就够了；
@@ -122,712 +292,11 @@ def _classify_tool_calls(registry, tool_calls, session_id: str, user_id: int,
                     user_id=user_id, tool=_tname, iteration=iteration)
             else:
                 _pending.append({"tc": tc, "name": _tname, "key": _tkey,
-                                 "args": _targs, "sig": _asig})
+                                 "args": _targs, "sig": _asig,
+                                 "skill": _skill_meta})
         else:
             _safe.append({"tc": tc, "name": _tname, "args": _targs})
     return _safe, _pending
-
-
-# ===== 会话消息脱敏与截断（持久化前）=====
-# 防止明文密钥写入会话表（sessions.messages 以明文 JSON 存储），并控制 messages 体积
-# （thought / 工具结果 / 搜索结果可能极长，既泄露敏感信息又撑大数据库）。
-_MAX_THOUGHT = 2000
-_MAX_TOOL_RESULT = 3000
-_MAX_ANSWER = 20000
-_MAX_SEARCH = 1500
-
-_SECRET_PATTERNS = [
-    re.compile(r'(?i)(api[_-]?key|secret|token|access[_-]?key|private[_-]?key|authorization|bearer|password|passwd)\s*[:=]\s*["\']?([^\s"\',}{]{6,})'),
-    re.compile(r'(?i)\b(sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|glpat-[0-9a-zA-Z_-]{16,}|AKIA[0-9A-Z]{16})\b'),
-    re.compile(r'(?i)\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b'),
-]
-
-
-def _redact_secrets(text):
-    """将常见密钥形态替换为 ***REDACTED***（幂等，多次调用安全）。"""
-    if not isinstance(text, str):
-        return text
-    for pat in _SECRET_PATTERNS:
-        text = pat.sub("***REDACTED***", text)
-    return text
-
-
-def _sanitize_tool_call(t):
-    if not isinstance(t, dict):
-        return t
-    nt = dict(t)
-    name = nt.get("name", "")
-    if "arguments" in nt:
-        nt["arguments"] = _mask_tool_args(name, nt["arguments"]) if isinstance(nt.get("arguments"), dict) else nt["arguments"]
-    if "result" in nt:
-        nt["result"] = _redact_secrets(str(nt["result"]))[:_MAX_TOOL_RESULT]
-    return nt
-
-
-def _sanitize_search(s):
-    if not isinstance(s, dict):
-        return s
-    ns = dict(s)
-    if ns.get("results"):
-        ns["results"] = _redact_secrets(str(ns["results"]))[:_MAX_SEARCH]
-    if ns.get("query"):
-        ns["query"] = _redact_secrets(str(ns["query"]))[:_MAX_SEARCH]
-    return ns
-
-
-def _content_to_text(content) -> str:
-    """把消息 content 归一成纯文本（用于脱敏落库与历史渲染）。
-
-    多模态消息的 content 是块数组（[{"type":"text",...},{"type":"image_url",...}]），
-    若直接 str(content) 会把整个结构压成一个字符串再被截断——既破坏图片，
-    又会生成一堆无意义文本。这里只取文本块；**图片块一律不落库**：
-    图片每次请求都从磁盘实时重建，库里不需要留第二份副本。
-    """
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = []
-        for seg in content:
-            if isinstance(seg, dict) and isinstance(seg.get("text"), str):
-                parts.append(seg["text"])
-        return "\n".join(parts)
-    return str(content)
-
-
-def _sanitize_messages(messages):
-    """返回脱敏 + 截断后的消息副本，不修改入参（内存中的原始消息保持完整用于渲染）。"""
-    out = []
-    for m in messages or []:
-        if not isinstance(m, dict):
-            out.append(m)
-            continue
-        nm = dict(m)
-        role = m.get("role")
-        if role == "assistant":
-            if m.get("thought"):
-                nm["thought"] = _redact_secrets(str(m["thought"]))[:_MAX_THOUGHT]
-            if m.get("reasoning_content"):
-                nm["reasoning_content"] = _redact_secrets(str(m["reasoning_content"]))[:_MAX_THOUGHT]
-            if m.get("content"):
-                nm["content"] = _redact_secrets(_content_to_text(m["content"]))[:_MAX_ANSWER]
-            if m.get("tools"):
-                nm["tools"] = [_sanitize_tool_call(t) for t in m["tools"]]
-        elif role == "tool":
-            if m.get("content"):
-                nm["content"] = _redact_secrets(_content_to_text(m["content"]))[:_MAX_TOOL_RESULT]
-        elif role == "user":
-            if m.get("content"):
-                nm["content"] = _redact_secrets(_content_to_text(m["content"]))[:_MAX_ANSWER]
-        if m.get("search"):
-            nm["search"] = _sanitize_search(m["search"])
-        out.append(nm)
-    return out
-
-
-def _persist_messages(session_id, messages, title=None, user_id=None):
-    """脱敏 + 截断后持久化会话消息（内存中的原始消息不受影响）。"""
-    _save_session_messages(session_id, _sanitize_messages(messages), title, user_id)
-
-
-# ===== SessionTask: 后台任务管理（解耦客户端连接） =====
-
-class SessionTask:
-    """跟踪一个会话的后台聊天任务，缓冲 SSE 事件，支持多订阅者"""
-
-    def __init__(self, session_id: str, user_message: str, user_id: int):
-        self.session_id = session_id
-        self.user_message = user_message
-        self.user_id = user_id
-        self.status = "running"          # running / completed / failed
-        self.events: list[str] = []      # 全量 SSE 事件缓冲
-        self.subscribers: list[asyncio.Queue] = []
-        self.started_at = time.time()
-        self.completed_at: float | None = None
-        self.answer = ""
-        self._bg_task: asyncio.Task | None = None
-        # 断连宽限期计时器（见 _schedule_grace_stop）
-        self._grace_task: asyncio.Task | None = None
-
-    def add_event(self, event_str: str):
-        """添加一个 SSE 事件到缓冲区，并推送给所有活跃订阅者"""
-        self.events.append(event_str)
-        # 解析 done 事件，提取 answer
-        try:
-            if '"type": "done"' in event_str or '"type":"done"' in event_str:
-                pass  # done 事件仅标记结束
-        except Exception:
-            pass
-        for q in self.subscribers:
-            try:
-                q.put_nowait(event_str)
-            except asyncio.QueueFull:
-                pass
-
-    def mark_completed(self):
-        """标记任务完成，通知所有订阅者结束"""
-        if self.status != "running":
-            return
-        self.status = "completed"
-        self.completed_at = time.time()
-        self._cancel_grace_timer()
-        for q in self.subscribers:
-            try:
-                q.put_nowait(None)  # None = 流结束信号
-            except asyncio.QueueFull:
-                pass
-
-    def mark_failed(self, error: str):
-        """标记任务失败"""
-        if self.status != "running":
-            return
-        self.status = "failed"
-        self.completed_at = time.time()
-        self._cancel_grace_timer()
-        for q in self.subscribers:
-            try:
-                q.put_nowait(None)
-            except asyncio.QueueFull:
-                pass
-
-    async def subscribe(self) -> asyncio.Queue:
-        """订阅任务事件：先回放历史事件，再等待新事件"""
-        # 有人（重新）连上来 → 撤掉断连自动停的倒计时（刷新页面就是这条路径）
-        self._cancel_grace_timer()
-        q: asyncio.Queue = asyncio.Queue(maxsize=10000)
-        # 回放已有事件
-        for evt in self.events:
-            q.put_nowait(evt)
-        # 如果任务已结束，立即发送结束信号
-        if self.status in ("completed", "failed"):
-            q.put_nowait(None)
-        else:
-            self.subscribers.append(q)
-        return q
-
-    def unsubscribe(self, q: asyncio.Queue):
-        """取消订阅"""
-        if q in self.subscribers:
-            self.subscribers.remove(q)
-        self._schedule_grace_stop()
-
-    def _cancel_grace_timer(self):
-        if self._grace_task and not self._grace_task.done():
-            self._grace_task.cancel()
-        self._grace_task = None
-
-    def _schedule_grace_stop(self):
-        """最后一个订阅者也断开后，启动「宽限期后自动停」倒计时。
-
-        为什么有宽限期：浏览器刷新会先断开再重连（/subscribe 重放事件），
-        没有宽限期的「一断就停」会把刷新误杀成停止。宽限期内重连则取消倒计时。
-        环境变量 AGENT_STREAM_STOP_GRACE 控制秒数（默认 60，0 = 关闭自动停止，
-        回到「断连后任务跑完为止」的旧行为）。
-        """
-        if _STREAM_STOP_GRACE <= 0 or self.status != "running" or self.subscribers:
-            return
-        if self._grace_task and not self._grace_task.done():
-            return
-        self._grace_task = asyncio.create_task(self._grace_stop())
-
-    async def _grace_stop(self):
-        try:
-            await asyncio.sleep(_STREAM_STOP_GRACE)
-        except asyncio.CancelledError:
-            return  # 宽限期内有人重连（或任务已结束），正常取消
-        if self.status == "running" and not self.subscribers \
-                and self._bg_task and not self._bg_task.done():
-            logger.info(
-                f"客户端断开超过 {_STREAM_STOP_GRACE}s 且无重连，自动停止后台任务 "
-                f"(session={self.session_id})")
-            # cancel 触发 _run_chat_background 的 CancelledError 分支：
-            # 取消挂起的审批、按「中断」落库已生成内容、标记 failed —— 与手动 /stop 同一路径
-            self._bg_task.cancel()
-
-
-# 全局任务注册表
-_running_tasks: dict[str, SessionTask] = {}
-
-
-def get_running_task(session_id: str) -> SessionTask | None:
-    return _running_tasks.get(session_id)
-
-
-def set_running_task(session_id: str, task: SessionTask):
-    _running_tasks[session_id] = task
-
-
-def remove_running_task(session_id: str):
-    _running_tasks.pop(session_id, None)
-
-
-def get_all_task_statuses(user_id: int) -> dict:
-    """获取指定用户的所有任务状态"""
-    cleanup_old_tasks()
-    result = {}
-    for sid, task in _running_tasks.items():
-        if task.user_id != user_id:
-            continue
-        result[sid] = {
-            "status": task.status,
-            "user_message": task.user_message[:100],
-            "started_at": task.started_at,
-            "completed_at": task.completed_at,
-        }
-    return result
-
-
-def cleanup_old_tasks():
-    """清理超过 5 分钟的已完成任务"""
-    now = time.time()
-    to_remove = [
-        sid for sid, t in _running_tasks.items()
-        if t.status in ("completed", "failed")
-        and t.completed_at
-        and now - t.completed_at > 300
-    ]
-    for sid in to_remove:
-        _running_tasks.pop(sid, None)
-
-
-async def _run_sync(func, *args, **kwargs):
-    """在线程池中运行同步函数，避免阻塞 asyncio 事件循环"""
-    loop = asyncio.get_running_loop()
-    if kwargs:
-        return await loop.run_in_executor(None, partial(func, *args, **kwargs))
-    return await loop.run_in_executor(None, func, *args)
-
-
-def get_dependencies():
-    try:
-        from __main__ import get_agent, get_llm_client, get_tool_registry, get_config, get_skill_registry
-    except ImportError:
-        from server.main import get_agent, get_llm_client, get_tool_registry, get_config, get_skill_registry
-    return get_agent(), get_llm_client(), get_tool_registry(), get_config(), get_skill_registry()
-
-
-def get_session_store():
-    try:
-        from __main__ import get_session_store as gss
-    except ImportError:
-        from server.main import get_session_store as gss
-    return gss()
-
-
-def _get_disabled_skills(user_id: int) -> set:
-    """获取当前用户禁用的技能名称集合（失败时返回空集，即不禁用任何技能）"""
-    from server.database import get_disabled_system_skills
-    try:
-        return get_disabled_system_skills(user_id) or set()
-    except Exception as e:
-        logger.debug(f"获取禁用技能失败 (user={user_id}): {e}")
-        return set()
-
-
-def _collect_selected_skills(skill_registry, user_id: int, selected_skills: list) -> list:
-    """把用户勾选的技能名解析成 Skill 对象列表（供置顶注入）。
-
-    过滤规则：
-      - 不存在的名字直接跳过（前端可能残留已卸载的技能）；
-      - 已被用户禁用的不注入（勾选不能越过禁用开关）；
-      - 最多取 5 个，防止一次勾选太多把系统提示撑爆。
-    """
-    if not selected_skills or not skill_registry:
-        return []
-    try:
-        disabled = _get_disabled_skills(user_id)
-    except Exception:
-        disabled = set()
-    try:
-        user_skills = skill_registry.get_user_skills(user_id) or {}
-    except Exception:
-        return []
-    chosen = []
-    for name in selected_skills[:5]:
-        if not isinstance(name, str) or not name.strip():
-            continue
-        skill = user_skills.get(name.strip())
-        if skill is None or name in disabled:
-            continue
-        chosen.append(skill)
-    return chosen
-
-
-def _collect_selected_agents(selected_agents: list) -> list:
-    """把用户勾选的智能体名收敛成白名单内的委派工具名。
-
-    关键点：绝不把前端传来的字符串直接拼进提示词。否则用户（或伪造请求）
-    可以注入任意指令。只有 AgentPool 里真实存在的 profile 才被接受。
-    """
-    if not selected_agents:
-        return []
-    try:
-        try:
-            from __main__ import get_agent_pool
-        except ImportError:
-            from server.main import get_agent_pool
-        pool = get_agent_pool()
-    except Exception:
-        return []
-    available = set(getattr(pool, "list_agents", lambda: [])())
-    chosen = []
-    for name in selected_agents[:5]:
-        if not isinstance(name, str):
-            continue
-        name = name.strip()
-        if name in available and name not in chosen:
-            chosen.append(name)
-    return chosen
-
-
-def _select_round_documents(dir_doc_names: list, uploaded_files: list,
-                            last_round_files: list, message_text: str):
-    """按需选择要注入文本上下文的文档（替代原来的全量注入）。
-
-    背景：会话上传目录跨轮累积、从不清空。旧实现每轮把所有历史文档全文
-    注入系统提示词，token 随文档数线性增长，大文档会话越来越慢。
-    文档与图片不同 —— 文档有「基于我刚上传的文档…」的跨轮引用需求，
-    不能简单按轮隔离，故按四类信号按需注入：
-
-      1. **本轮上传/引用的文档**：uploaded_files 里的文档（含用户用
-         「@ 引用对话中的文件」主动引用的历史文件 —— 它走同一通道）；
-      2. **消息文本提到文件名的历史文档**：用户说「基于 report.docx 改成表格」，
-         按文件名子串匹配（兼容不带扩展名的口语，如「report」）；
-      3. **最近一轮上传的文档**：覆盖「刚才那个文档」这类无名称指代；
-      4. **老会话降级**：历史消息里没有上传清单（本次改造前的会话），
-         无法判断轮次 → 保持全量注入，兼容优先。
-
-    返回 (要注入文本上下文的文件名 set, 是否需要按需模式)。
-    """
-    dir_doc_names = list(dir_doc_names or [])
-    this_round = {str(f).strip() for f in (uploaded_files or []) if f}
-    last_round = {str(f).strip() for f in (last_round_files or []) if f}
-    text = (message_text or "").lower()
-
-    if last_round_files is None:
-        # 老会话：无历史上传清单 → 全量注入（旧行为）
-        return set(dir_doc_names), False
-
-    selected = set()
-    # 1. 本轮上传/引用（目录里真实存在的才算，防前端乱传名字）
-    selected |= {f for f in this_round if f in dir_doc_names}
-    # 2. 消息文本提及（完整文件名直接匹配；去扩展名的主名需 ≥2 字符，
-    #    单字母主名误匹配率太高，宁可漏匹配也不乱注入）
-    for name in dir_doc_names:
-        if name in selected:
-            continue
-        if name.lower() in text:
-            selected.add(name)
-            continue
-        base = os.path.splitext(name)[0].lower()
-        if len(base) >= 2 and base in text:
-            selected.add(name)
-    # 3. 最近一轮上传的文档（无名称指代兜底）
-    selected |= {f for f in last_round if f in dir_doc_names}
-    return selected, True
-
-
-def _build_doc_index_prompt(all_names: list, injected: set, on_demand: bool) -> str:
-    """构建「会话文档清单」提示词片段。
-
-    让模型知道本会话传过哪些文档、哪些的内容当前可见。用户引用了
-    未注入的文档时，引导用户重新上传或用「@ 引用对话中的文件」，
-    而不是让模型凭空猜测内容。
-    """
-    if not all_names:
-        return ""
-    lines = ["\n\n【本会话已上传的文档】（按上传时间倒序；标注「内容已注入」的其正文已包含在下方上下文中）"]
-    for name in all_names:
-        tag = "，内容已注入" if name in injected else "，内容未注入"
-        lines.append(f"- {name}{tag}")
-    if on_demand and len(injected) < len(all_names):
-        lines.append(
-            "若用户引用了「内容未注入」的文档，请提示用户重新上传该文件，"
-            "或在输入框用「@ 引用对话中的文件」选中它 —— 不要凭空猜测未注入文档的内容。"
-        )
-    return "\n".join(lines)
-
-
-def _context_messages(messages: list) -> list:
-    """裁出「这次要送给模型的那一段」历史。
-
-    两条规则：
-    1. `/reset` 是**上下文边界**：标记之前的消息仍留在会话里（用户能往回翻），
-       但不再送给模型。边界 = 最后一条带 `context_reset` 的消息之后。
-    2. 斜杠命令本身（`/reset`、`/help`）永远不送模型 —— 它们是指令，不是对话内容。
-
-    为什么不做成"清空 messages"：那会把用户的对话记录一起删掉（2026-10-24 反馈
-    「重置上下文后，之前的上下文丢失」）。记录该留，记忆该断，是两件事。
-    """
-    _start = 0
-    for i, m in enumerate(messages or []):
-        if isinstance(m, dict) and m.get("context_reset"):
-            _start = i + 1
-    out = []
-    for m in (messages or [])[_start:]:
-        if isinstance(m, dict) and (m.get("content") or "").strip().lower() in (
-                "/reset", "reset", "/help", "help"):
-            continue
-        out.append(m)
-    return out
-
-
-def _select_round_images(dir_images: list, uploaded_files: list):
-    """从会话目录的图片里挑出「本轮上传」的那些，并算出本轮被限额跳过的张数。
-
-    为什么需要它：会话上传目录（document_output/{uid}/uploads/{session_id}/）
-    跨轮累积、从不清空。若把目录里所有图片都送进请求，第 N 轮会带上前 N-1 轮
-    的全部图片（叠加）—— 视觉 token 按张计费，模型也分不清哪张对应当前问题。
-    文档文本仍走全目录（跨轮引用是文档场景的特性，有版本标注），只限图片。
-
-    Args:
-        dir_images: build_context_parts 返回的本会话目录图片列表
-            （已按其 max_images / max_total_bytes 限额剔除超限的那批）
-        uploaded_files: 前端上报的本轮上传文件名
-
-    Returns:
-        (本轮图片列表, 本轮被跳过的张数)。skipped 按本轮口径算：
-        本轮上传的图片总数（按扩展名判定，含被限额剔除的）− 实际放行的。
-        不能沿用 build_context_parts 的全局 skipped —— 那里面混着历史图，
-        会把「历史图超限」错报成本轮超限。
-    """
-    from agent.file_parser import IMAGE_EXTENSIONS
-
-    dir_images = dir_images or []
-    this_round = {str(f).strip() for f in (uploaded_files or []) if f}
-    if not this_round:
-        # 未上报本轮文件（旧客户端 / 重新生成）：本轮没有新图，不发历史图。
-        # 图片从不写入会话历史，重发只会叠加与浪费。
-        return [], 0
-    # 本轮上传且确实躺在目录里的图片（两侧空白都 strip 后再比，防止前后端
-    # 有一侧带了空格导致漏匹配 —— 漏匹配的后果是图被当历史图静默丢弃）
-    kept = [im for im in dir_images if (im.get("filename") or "").strip() in this_round]
-    n_round_images = sum(
-        1 for f in this_round if os.path.splitext(f)[1].lower() in IMAGE_EXTENSIONS
-    )
-    skipped = max(0, n_round_images - len(kept))
-    return kept, skipped
-
-
-def _build_skill_context(user_id: int, skill_registry, selected_names=None) -> str:
-    """构建用户技能上下文，注入系统提示词
-
-    Args:
-        user_id: 用户 ID
-        skill_registry: SkillRegistry 实例
-        selected_names: 本轮用户显式勾选的技能名。这些技能稍后会以「全文置顶」方式
-            单独注入，这里必须跳过，否则同一份说明进两次 —— 白烧 token，
-            而且两处措辞不完全一致时会把模型拉向两个方向。
-
-    Returns:
-        str: 技能上下文字符串
-    """
-    if skill_registry is None:
-        return ""
-
-    # 加载用户技能（从文件系统扫描，补充数据库技能）
-    try:
-        skill_registry.load_user_skills_from_fs(user_id)
-    except Exception as e:
-        logger.debug(f"加载文件系统用户技能失败 (user={user_id}): {e}")
-
-    # 加载全部数据库用户技能（含被禁用者）：禁用状态交给 disabled_names 在
-    # 上下文与工具层统一过滤，避免"禁用后工具仍可调用"的遗漏。
-    from server.database import get_user_skills
-    try:
-        skill_registry.load_user_skills(
-            user_id, get_user_skills(user_id)
-        )
-    except Exception as e:
-        logger.debug(f"加载数据库用户技能失败 (user={user_id}): {e}")
-
-    # 注意：build_context 的第二个参数是「被禁用」的技能集合，
-    # 不是「启用」的集合。传错会导致上下文里的技能被整体反选。
-    return skill_registry.build_context(
-        user_id, _get_disabled_skills(user_id),
-        skip_names=set(selected_names or []),
-    )
-
-
-def _is_admin_user(user_id) -> bool:
-    """当前用户是否管理员。取不到就按非管理员处理（最小权限）。
-
-    异常一律返回 False：诊断工具被误藏只是少个入口，
-    误放则是把管理员能力交给普通用户，两者代价不对等。
-    """
-    try:
-        from server.database import get_user_role
-        return get_user_role(user_id) == "admin"
-    except Exception:
-        return False
-
-
-def _filter_disabled_tools(tool_specs: list, user_id: int, skill_registry,
-                           disable_web_search: bool = False) -> list:
-    """从工具列表中剔除已禁用技能的脚本，以及（可选）联网搜索工具
-
-    仅从提示词里拿掉技能说明是不够的 —— 工具在服务启动时被全量注册，
-    模型依然可以直接调用被禁用技能的脚本。这里在下发工具列表前做一次过滤。
-    disable_web_search=True 时，即使已配置 Tavily，也完全不把 web_search 工具
-    交给模型（比仅靠 prompt 约束更强，对齐『关闭即彻底不可用』的开关语义）。
-    """
-    if not tool_specs:
-        return tool_specs
-
-    blocked = set()
-
-    # 1) 用户级禁用技能对应的脚本
-    if skill_registry is not None:
-        disabled = _get_disabled_skills(user_id)
-        if disabled:
-            try:
-                blocked |= skill_registry.get_script_names_of(disabled, user_id)
-            except Exception as e:
-                logger.debug(f"解析禁用技能脚本失败 (user={user_id}): {e}")
-
-    # 2) 联网搜索关闭时剔除 web_search 工具
-    if disable_web_search:
-        blocked.add("web_search")
-
-    # 3) 诊断工具只对管理员暴露
-    # 运行时本来就有 _require_admin 兜底（非 admin 调用会被拒），但让普通用户在
-    # 工具清单里看见 diag_* 有三个坏处：暴露内部入口、诱导无效尝试、白烧迭代次数
-    # （试一次失败一次，连续失败还会触发循环防护提前收尾）。
-    if not _is_admin_user(user_id):
-        blocked |= {
-            spec.get("function", {}).get("name", "")
-            for spec in tool_specs
-            if spec.get("function", {}).get("name", "").startswith("diag_")
-        }
-
-    if not blocked:
-        return tool_specs
-
-    # 4) 别的用户的技能工具一律不下发（名字带 u{别人的id}__ 前缀）
-    for spec in tool_specs:
-        _n = spec.get("function", {}).get("name", "")
-        if _is_foreign_user_tool(_n, user_id):
-            blocked.add(_n)
-
-    filtered = [
-        spec for spec in tool_specs
-        if spec.get("function", {}).get("name") not in blocked
-    ]
-
-    # 5) 自己的用户工具：把注册表里的 u{uid}__fetch_prices 还原成 fetch_prices
-    # 再交给模型。前缀只是隔离手段，不该让模型看见（否则它会照着前缀去猜别人的名字）。
-    for spec in filtered:
-        fn = spec.get("function", {})
-        if fn.get("name"):
-            fn["name"] = _strip_tool_prefix(fn["name"])
-    if len(filtered) != len(tool_specs):
-        logger.info(
-            f"已屏蔽 {len(tool_specs) - len(filtered)} 个工具 "
-            f"(user={user_id}, web_search_off={disable_web_search}, "
-            f"skills={sorted(disabled) if skill_registry is not None else []})"
-        )
-    return filtered
-
-
-def _resolve_llm_client(user_id: int, session_id: str = None):
-    """按「请求指定 → 会话记录 → 用户默认 → 平台默认」解析出本次要用的模型与凭据。
-
-    传入 session_id 是必需的：会话中途换过模型后，后续每轮必须继续用同一个，
-    否则用户切到 A 模型，下一句又被平台默认的 B 模型接走了。
-    """
-    from server.database import resolve_model_config, get_user_by_id
-    from agent.llm import LLMClient
-    # 管理员可以用被隐藏的模型（他要在管理端自己验证能不能跑），
-    # 普通用户不行 —— 管理员一旦把模型全部隐藏，普通用户就必须用不了。
-    _u = get_user_by_id(user_id) or {}
-    _is_admin = _u.get("user_type") == "admin"
-    cfg = resolve_model_config(user_id, session_id=session_id,
-                               include_hidden=_is_admin)
-    if not cfg.get("api_key"):
-        return None, cfg
-    llm = LLMClient(
-        api_key=cfg["api_key"],
-        base_url=cfg.get("base_url", ""),
-        model=cfg.get("model_name", ""),
-    )
-    return llm, cfg
-
-
-def _load_session_messages(session_id: str) -> list:
-    from server.database import get_session as db_get_session
-    s = db_get_session(session_id)
-    if s and s.get("messages"):
-        return s["messages"]
-    return []
-
-
-def _save_session_messages(session_id: str, messages: list, title: str = None, user_id: int = None):
-    from server.database import update_session_messages
-    update_session_messages(session_id, messages, title, user_id)
-
-
-def _save_user_message_immediate(session_id: str, message: str, user_id: int,
-                                 uploaded_files: list = None):
-    """立即将用户消息持久化到 DB（流开始时调用，不等待 LLM 响应完成）。
-
-    刷新/断连后用户消息不丢失。后续 _post_process_done 会追加助手消息并更新标题。
-
-    uploaded_files：本轮上传/引用的文件名清单，随消息落库。
-    它是「按需注入文档」的依据 —— 没有这份清单，后端无法区分
-    哪份文档是哪一轮传的，只能全量注入所有历史文档（token 随文档数线性增长）。
-    _sanitize_messages 用 dict(m) 拷贝，该字段会被保留。
-    """
-    try:
-        store = get_session_store()
-        existing_msgs = _load_session_messages(session_id)
-        # 防重：如果最后一条已是同内容用户消息，跳过
-        if existing_msgs and existing_msgs[-1].get("role") == "user" and existing_msgs[-1].get("content") == message:
-            logger.debug(f"[IMMEDIATE_SAVE] 用户消息已存在，跳过 (session={session_id})")
-            return
-        msg = {"role": "user", "content": message}
-        _round_files = [str(f).strip() for f in (uploaded_files or []) if f]
-        if _round_files:
-            msg["uploaded_files"] = _round_files
-        existing_msgs.append(msg)
-        _persist_messages(session_id, existing_msgs, user_id=user_id)
-        logger.info(f"[IMMEDIATE_SAVE] 用户消息已立即持久化 (session={session_id}, len={len(existing_msgs)}, files={_round_files})")
-    except Exception as e:
-        logger.warning(f"[IMMEDIATE_SAVE] 用户消息立即持久化失败 (session={session_id}): {e}")
-
-
-def _save_assistant_message_immediate(
-    session_id: str, answer: str, full_content: str,
-    search_info: dict = None, all_thoughts: list = None,
-    all_tool_calls: list = None, user_id: int = None, files: list = None,
-):
-    """立即将助手回复持久化到 DB（流结束时、发 done 之前同步调用）。
-
-    确保用户刷新后助手消息不丢失。标题生成等非关键后处理仍由 _post_process_done 异步完成。
-    返回 True 表示已保存（_post_process_done 应跳过重复写入）。
-    """
-    try:
-        existing_msgs = _load_session_messages(session_id)
-        # 防重：如果最后一条已是同内容助手消息，跳过
-        content = answer or full_content
-        if existing_msgs and existing_msgs[-1].get("role") == "assistant" and existing_msgs[-1].get("content") == content:
-            logger.debug(f"[IMMEDIATE_SAVE_AST] 助手消息已存在，跳过 (session={session_id})")
-            return True
-        assistant_msg = {"role": "assistant", "content": content}
-        if search_info:
-            assistant_msg["search"] = search_info
-        if all_thoughts:
-            assistant_msg["thought"] = "\n\n".join(all_thoughts)
-        if all_tool_calls:
-            assistant_msg["tools"] = all_tool_calls
-        if files:
-            # 本轮产出的文件（name/path/size/ext）随消息持久化，刷新/重登录后可在对话中还原下载卡片
-            assistant_msg["files"] = files
-        existing_msgs.append(assistant_msg)
-        _persist_messages(session_id, existing_msgs, user_id=user_id)
-        logger.info(f"[IMMEDIATE_SAVE_AST] 助手消息已立即持久化 (session={session_id}, len={len(existing_msgs)}, files={len(files or [])})")
-        return True
-    except Exception as e:
-        logger.warning(f"[IMMEDIATE_SAVE_AST] 助手消息立即持久化失败 (session={session_id}): {e}")
-        return False
 
 
 def _run_deferred_tools(deferred: list, session_id: str, user_id: int,
@@ -852,7 +321,7 @@ def _run_deferred_tools(deferred: list, session_id: str, user_id: int,
         _t0 = time.time()
         try:
             result = registry.execute(_resolve_tool_name(registry, name, user_id), args, user_id=user_id, public_id=pub_id,
-                                      usage_sink=usage_sink)
+                                      usage_sink=usage_sink, session_id=session_id)
         except Exception as e:
             result = f"Error executing tool '{name}': {e}"
         _dur = int((time.time() - _t0) * 1000)
@@ -866,514 +335,45 @@ def _run_deferred_tools(deferred: list, session_id: str, user_id: int,
         logger.info(f"延迟工具执行完成 (session={session_id}, tool={name}, {_dur}ms)")
 
 
-def _post_process_done(
-    session_id: str, store: dict, message: str,
-    answer: str, full_content: str,
-    search_info: dict, all_thoughts: list,
-    all_tool_calls: list, llm, user_id: int, iteration: int,
-    _assistant_already_saved: bool = False,
-):
-    """后台任务：保存消息、生成标题、记录任务日志
-
-    若 _assistant_already_saved=True（助手消息已在发 done 前同步写入），
-    则仅做标题生成和日志，不再重复写消息。
-    """
-    if session_id:
-        # 以 DB 为权威来源，避免内存 store 与 DB 不同步导致回写时覆盖已保存的助手消息（刷新丢内容）。
-        # 即时保存（_save_assistant_message_immediate）只写 DB、不更新内存 store，
-        # 故后台后处理绝不能直接用 store[session_id]["messages"] 整体覆盖写回。
-        _db_msgs = _load_session_messages(session_id)
-        if _db_msgs is None:
-            _db_msgs = []
-
-        # 助手消息兜底追加：仅当即时保存未写入 DB 时（避免重复）
-        _assistant_content = answer or full_content
-        _last = _db_msgs[-1] if _db_msgs else None
-        _need_persist = False
-        if not _assistant_already_saved and not (
-            _last and _last.get("role") == "assistant" and _last.get("content") == _assistant_content
-        ):
-            assistant_msg = {"role": "assistant", "content": _assistant_content}
-            if search_info:
-                assistant_msg["search"] = search_info
-            if all_thoughts:
-                assistant_msg["thought"] = "\n\n".join(all_thoughts)
-            if all_tool_calls:
-                assistant_msg["tools"] = all_tool_calls
-            _db_msgs.append(assistant_msg)
-            _need_persist = True
-
-        # 标题生成（首两条消息时）并落库
-        title = None
-        if len(_db_msgs) <= 2:
-            title = _generate_title(message, answer or full_content, llm)
-            store[session_id]["title"] = title
-            _need_persist = True
-        if _need_persist:
-            for i, m in enumerate(_db_msgs):
-                if m.get("role") == "assistant":
-                    logger.debug(f"保存消息 msg[{i}] has_thought={bool(m.get('thought'))} has_tools={bool(m.get('tools'))} thought_len={len(m.get('thought',''))} content_len={len(m.get('content',''))}")
-            _persist_messages(session_id, _db_msgs, title, user_id)
-
-        if all_tool_calls:
-            from agent.task_reviewer import log_task_execution
-            failed_tools = [t["name"] for t in all_tool_calls if t.get("error")]
-            success = len(failed_tools) == 0
-            log_task_execution(
-                user_id, message, success,
-                tools_used=[t["name"] for t in all_tool_calls],
-                tools_failed=failed_tools,
-                iterations=iteration + 1,
-            )
+_HUMAN_ACTION_RE = re.compile(r"【需要你操作】([\s\S]{1,3000})")
+# 方案二选一 / 路线 A/B / 安装依赖不是「离开对话才能完成」的外部动作，
+# 不能生成 human_action 操作卡；否则用户会看到一张需要点「我已完成」的卡。
+_HUMAN_ACTION_NOT_EXTERNAL = re.compile(
+    r"二选一|路线\s*[AB]|方案\s*[AB]|npm\s+(?:pack|install)|安装依赖|下载后",
+    re.IGNORECASE,
+)
 
 
-def _generate_title(user_message: str, assistant_response: str, llm_client) -> str:
-    prompt = (
-        "请根据以下对话内容，生成一个简短的标题（不超过15个字），"
-        "直接返回标题文本，不要加引号或其他修饰：\n\n"
-        f"用户: {user_message[:200]}\n"
-        f"助手: {assistant_response[:200]}"
-    )
-    try:
-        resp = llm_client.chat(
-            [{"role": "user", "content": prompt}], tools=None, source="title"
-        )
-        title = resp.get("content", "").strip().strip('"').strip("'").strip("。").strip("，")
-        if not title:
-            return user_message[:30] + ("..." if len(user_message) > 30 else "")
-        return title[:30]
-    except Exception:
-        return user_message[:30] + ("..." if len(user_message) > 30 else "")
-
-
-def _compress_if_needed(messages: list, llm_client, config) -> list:
-    from agent.agent import SimpleAgent
-    context_limit_str = config.get("context_limit", "")
-    context_limit_tokens = SimpleAgent._parse_context_limit(context_limit_str)
-    if context_limit_tokens == 0:
-        return messages
-    return SimpleAgent.compress_messages(
-        messages, llm_client, context_limit_tokens, source="compress"
-    )
-
-
-SCENARIO_CONFIG = {
-    "realtime": {
-        "search_depth": "advanced",
-        "max_results": 3,
-        "append_date": True,
-    },
-    "factual": {
-        "search_depth": "basic",
-        "max_results": 3,
-        "append_date": False,
-    },
-    "latest": {
-        "search_depth": "advanced",
-        "max_results": 5,
-        "append_date": True,
-    },
-    "howto": {
-        "search_depth": "basic",
-        "max_results": 3,
-        "append_date": False,
-    },
-    "comparison": {
-        "search_depth": "advanced",
-        "max_results": 5,
-        "append_date": False,
-    },
-    "local": {
-        "search_depth": "basic",
-        "max_results": 3,
-        "append_date": True,
-    },
-    "general": {
-        "search_depth": "basic",
-        "max_results": 3,
-        "append_date": False,
-    },
-}
-
-
-def _classify_query(query: str) -> str:
-    """根据用户问题内容分类场景"""
-    q = query.lower()
-
-    realtime_keywords = [
-        "新闻", "快讯", "最新消息", "突发", "刚刚",
-        "今天", "现在", "当前", "实时", "此刻", "今日",
-        "直播", "比分", "赛程",
-    ]
-    if any(kw in q for kw in realtime_keywords):
-        return "realtime"
-
-    latest_keywords = [
-        "最新版", "最新版本", "更新", "发布", "上线", "推出",
-        "latest", "new version", "recent", "最近",
-        "新功能", "新特性", "changelog", "release",
-        "趋势", "动态", "进展", "前沿",
-    ]
-    if any(kw in q for kw in latest_keywords):
-        return "latest"
-
-    howto_keywords = [
-        "怎么", "如何", "怎样", "教程", "步骤", "方法", "指南",
-        "how to", "how do", "tutorial", "guide",
-        "操作", "配置", "安装", "部署", "搭建", "设置",
-        "入门", "上手",
-    ]
-    if any(kw in q for kw in howto_keywords):
-        return "howto"
-
-    comparison_keywords = [
-        "对比", "比较", "区别", "差异", "哪个好", "哪个更好",
-        "vs", "versus", "compare", "difference",
-        "优缺点", "优劣", "选哪个", "推荐哪个",
-        "和", "与", "还是",
-    ]
-    if any(kw in q for kw in comparison_keywords):
-        if any(kw in q for kw in ["哪个", "选", "推荐", "对比", "比较", "区别", "差异", "vs"]):
-            return "comparison"
-
-    local_keywords = [
-        "附近", "周边", "本地", "当地", "这里",
-        "北京", "上海", "广州", "深圳", "杭州", "成都", "武汉", "南京",
-        "交通", "限行", "地铁", "公交",
-    ]
-    if any(kw in q for kw in local_keywords):
-        return "local"
-
-    factual_keywords = [
-        "什么是", "是谁", "定义", "解释", "含义", "概念",
-        "what is", "who is", "define", "explain",
-        "百科", "简介", "介绍",
-    ]
-    if any(kw in q for kw in factual_keywords):
-        return "factual"
-
-    return "general"
-
-
-def _do_web_search_deepseek(query: str, api_key: str, cfg: dict) -> str:
-    """用 DeepSeek 官方 Search 接口检索（¥5 / 1000 次成功请求）。
-
-    与 Tavily 路径的三处差异，改之前先看：
-    1. **不往 query 后面拼日期**。DeepSeek 支持 `after:` / `before:` 语法并自带
-       时效性重排；把「2026年10月26日」塞进 query 会污染语义匹配。
-    2. 结果自带 `summary`（600~800 字，专为给模型读设计）和 `authority`（权威性 0~4），
-       格式化时优先用 summary，并标出权威性 ≥3 的结果。
-    3. 失败必须显式说原因。余额不足 / Key 无效 / QPS 超限如果被吞成"没搜到"，
-       用户会以为是搜不到，而不是配置没生效。
-    """
-    from server.search_client import SearchError, format_results, search
-    try:
-        data = search(query, api_key, count=cfg.get("max_results", 10), need_content=False)
-    except SearchError as e:
-        # 统一失败标记：工具层据此区分「这是故障」和「这是资料」，
-        # 否则模型会把"搜索出错：余额不足"当成一条搜索结果继续编。
-        return f"[搜索失败] {e}"
-    return format_results(data.get("results") or [])
-
-
-def _do_web_search(query: str, api_key: str, scenario: str = "general",
-                   provider: str = "tavily") -> str:
-    if not api_key:
+def _extract_human_action(text: str) -> str:
+    """提取模型写给人类的真实外部操作清单；没有标记返回空串。"""
+    m = _HUMAN_ACTION_RE.search(text or "")
+    if not m:
         return ""
-
-    cfg = SCENARIO_CONFIG.get(scenario, SCENARIO_CONFIG["general"])
-    search_query = query
-
-    if (provider or "tavily").strip().lower() == "deepseek":
-        return _do_web_search_deepseek(search_query, api_key, cfg)
-
-    if cfg["append_date"]:
-        today_str = datetime.now().strftime("%Y年%m月%d日")
-        search_query = f"{query} {today_str}"
-
-    try:
-        # 新版本 tavily SDK 使用 TavilyClient(api_key=...)；
-        # 老版本仅提供 Client(api_key=...)，此处做兼容兜底。
-        try:
-            from tavily import TavilyClient
-            client = TavilyClient(api_key=api_key)
-        except (ImportError, AttributeError, TypeError):
-            from tavily import Client
-            client = Client(api_key=api_key)
-        response = client.search(
-            query=search_query,
-            search_depth=cfg["search_depth"],
-            max_results=cfg["max_results"],
-        )
-
-        if not response.get("results"):
-            return ""
-
-        parts = []
-        answer = response.get("answer", "")
-        if answer:
-            parts.append(f"摘要: {answer}")
-
-        for i, r in enumerate(response["results"], 1):
-            title = r.get("title", "无标题")
-            url = r.get("url", "")
-            content = r.get("content", "无内容")
-            if len(content) > 300:
-                content = content[:300] + "..."
-            parts.append(f"{i}. {title}\n   来源: {url}\n   {content}")
-
-        return "\n\n".join(parts)
-    except ImportError:
+    content = m.group(1).strip()
+    if _HUMAN_ACTION_NOT_EXTERNAL.search(content):
         return ""
-    except Exception as e:
-        return f"[搜索失败] {str(e)}"
-
-
-async def _handle_command(message: str, session_id: str, user_id: int):
-    agent, llm, registry, config, skill_registry = get_dependencies()
-    store = get_session_store()
-
-    if agent is None:
-        yield f"data: {json.dumps({'type': 'error', 'content': '服务正在初始化中，请稍后再试'})}\n\n"
-        yield f"data: {json.dumps({'type': 'done'})}\n\n"
-        return
-
-    msg = message.strip()
-
-    if msg == "/help" or msg == "help":
-        help_text = """**可用命令：**
-
-| 命令 | 说明 |
-|------|------|
-| `/help` | 显示此帮助信息 |
-| `/reset` | 重置当前对话上下文 |
-
-> 技能管理（创建/更新/删除/查看）已支持自然语言交互，直接在对话中描述需求即可。"""
-        yield f"data: {json.dumps({'type': 'token', 'content': help_text})}\n\n"
-        yield f"data: {json.dumps({'type': 'done'})}\n\n"
-        return
-
-    if msg == "/reset" or msg == "reset":
-        agent.reset()
-        # 【不删历史】早期实现是 store[...]["messages"] = [] 直接清空 —— 用户的
-        # 对话记录会连同上下文一起消失，翻不回去（2026-10-24 反馈「重置后之前的
-        # 上下文丢失」）。现在改成在最后一条 /reset 消息上打标记：界面保留完整历史，
-        # 送模型时只取最后一个标记之后的消息（见 below 的 _ctx_start）。
-        if session_id:
-            try:
-                _msgs = _load_session_messages(session_id) or []
-                _marked = False
-                for _m in reversed(_msgs):
-                    if (isinstance(_m, dict) and _m.get("role") == "user"
-                            and (_m.get("content") or "").strip().lower() in ("/reset", "reset")):
-                        _m["context_reset"] = True
-                        _marked = True
-                        break
-                if not _marked:
-                    # 立即持久化线程可能还没把 /reset 这条写进去，兜底加一条边界标记
-                    _msgs.append({"role": "system", "content": "上下文已重置",
-                                  "context_reset": True})
-                _persist_messages(session_id, _msgs, user_id=user_id)
-                if session_id in store:
-                    store[session_id]["messages"] = _msgs
-            except Exception as e:
-                logger.warning(f"/reset 标记上下文边界失败 (session={session_id}): {e}")
-        yield f"data: {json.dumps({'type': 'token', 'content': '上下文已重置。历史记录仍保留在会话里，之后的对话不会再引用它。'})}\n\n"
-        yield f"data: {json.dumps({'type': 'done'})}\n\n"
-        return
-
-    if msg == "/model show":
-        from server.database import resolve_model_config
-        cfg = resolve_model_config(user_id)
-        text = (
-            f"**当前模型配置：**\n\n"
-            f"- 模型名称：`{cfg.get('model_name', '(未设置)')}`\n"
-            f"- Base URL：`{cfg.get('base_url', '(未设置)')}`\n"
-            f"- API Key：{cfg.get('api_key_masked', '(未设置)')}\n"
-            f"- 上下文限制：{cfg.get('context_limit') or '使用模型最大上下文'}\n"
-            f"- 配置类型：{cfg.get('config_type', 'none')}"
-        )
-        yield f"data: {json.dumps({'type': 'token', 'content': text})}\n\n"
-        yield f"data: {json.dumps({'type': 'done'})}\n\n"
-        return
-
-    if msg.startswith("/model set") or msg.startswith("/model update"):
-        yield f"data: {json.dumps({'type': 'token', 'content': '请在左侧设置面板 → **模型配置** 中配置模型参数。'})}\n\n"
-        yield f"data: {json.dumps({'type': 'done'})}\n\n"
-        return
-
-    if msg.startswith("/agent thought"):
-        parts = msg.split(maxsplit=2)
-        arg = parts[2].strip().lower() if len(parts) > 2 else ""
-        if arg in ("on", "off"):
-            mode = "high" if arg == "on" else "low"
-            agent.set_thinking_mode(mode)
-            try:
-                from server.database import save_model_config
-                save_model_config(user_id, thinking_mode=mode)
-            except Exception:
-                pass
-            status = "开启" if arg == "on" else "关闭"
-            yield f"data: {json.dumps({'type': 'token', 'content': f'思考过程显示已{status}。'})}\n\n"
-        else:
-            yield f"data: {json.dumps({'type': 'token', 'content': '用法：`/agent thought on` 或 `/agent thought off`'})}\n\n"
-        yield f"data: {json.dumps({'type': 'done'})}\n\n"
-        return
-
-    return
-
-
-def _split_thinking(content: str):
-    """从内容中分离 <thinking> 标签内的思考过程和标签外的正式回答
-
-    Args:
-        content: 模型原始输出
-
-    Returns:
-        (thinking, answer): 思考内容（可为空）和正式回答
-    """
-    pattern = r'<thinking>\s*(.*?)\s*</thinking>'
-    match = re.search(pattern, content, re.DOTALL)
-    if not match:
-        return '', content.strip()
-
-    thinking = match.group(1).strip()
-    before = content[:match.start()].strip()
-    after = content[match.end():].strip()
-    answer = (before + '\n\n' + after).strip() if before and after else (before or after)
-    return thinking, answer
-
-
-def _extract_cached_tool_context(messages: list) -> str:
-    """从历史消息中提取最近工具调用信息，生成可复用提示
-
-    Args:
-        messages: 会话历史消息列表
-
-    Returns:
-        str: 缓存工具提示文本，无缓存则返回空字符串
-    """
-    tool_names = []
-    seen = set()
-    for msg in reversed(messages):
-        if msg.get("role") == "assistant":
-            for t in msg.get("tools", []):
-                name = t.get("name", "")
-                if name and name not in seen:
-                    seen.add(name)
-                    tool_names.append(name)
-        if len(tool_names) >= 5:
-            break
-
-    if not tool_names:
-        return ""
-
-    return (
-        f"以下工具已在本次对话中执行过：{', '.join(tool_names)}\n"
-        "如果用户的新问题可以用这些工具的历史结果直接回答，请引用历史数据，不要重复调用工具。\n"
-        "只有当用户明确要求重新查询、或数据范围超出已有结果时，才需要重新调用。"
-    )
-
-
-async def _stream_llm_async(llm, chat_messages, tools, api_params):
-    """在线程池中运行 LLM 流式调用，避免阻塞事件循环
-
-    每次 next(iterator) 在独立线程中执行，让出事件循环给其他请求。
-    """
-    loop = asyncio.get_running_loop()
-    stream = await loop.run_in_executor(
-        None,
-        lambda: llm.chat_stream(chat_messages, tools=tools, **api_params)
-    )
-    try:
-        it = iter(stream)
-        _SENTINEL = object()
-        while True:
-            chunk = await loop.run_in_executor(None, next, it, _SENTINEL)
-            if chunk is _SENTINEL:
-                break
-            yield chunk
-    finally:
-        if hasattr(stream, 'close'):
-            await loop.run_in_executor(None, stream.close)
-
-
-def _snapshot_output_files(user_id):
-    """递归收集 document_output/{user_id}/ 下所有文件的相对路径集合（相对该目录）。"""
-    root = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-        "document_output", str(user_id),
-    )
-    result = set()
-    if not os.path.isdir(root):
-        return result
-    for dirpath, dirnames, filenames in os.walk(root):
-        # 排除隐藏目录（如 .DS_Store 所在目录）与隐藏文件
-        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
-        for fn in filenames:
-            if fn.startswith("."):
-                continue
-            result.add(os.path.relpath(os.path.join(dirpath, fn), root))
-    return result
-
-
-def _collect_new_output_files(user_id, baseline):
-    """对比基线，返回本轮对话新增的文件列表（path 为相对项目根，供前端预览/下载）。"""
-    root = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-        "document_output", str(user_id),
-    )
-    if not os.path.isdir(root):
-        return []
-    current = _snapshot_output_files(user_id)
-    new = sorted(current - baseline)
-    files = []
-    for rel in new:
-        full = os.path.join(root, rel)
-        try:
-            size = os.path.getsize(full)
-        except OSError:
-            size = 0
-        files.append({
-            "name": os.path.basename(rel),
-            "path": os.path.join("document_output", str(user_id), rel),
-            "size": size,
-            "ext": os.path.splitext(rel)[1].lower().lstrip("."),
-        })
-    return files
-
-
-def _build_image_blocks(images: list) -> list:
-    """把图片元信息转成 OpenAI 兼容的 image_url 内容块（base64 data URL）。
-
-    只在发请求前读取磁盘并编码：图片字节**不写入会话历史**，避免 base64 入库
-    把 sessions.messages 撑爆；每次请求按磁盘现状实时重建。
-
-    读取失败或文件已被清理的图片静默跳过，不中断整轮对话。
-    """
-    blocks = []
-    for im in images or []:
-        path = im.get("path") or ""
-        try:
-            with open(path, "rb") as _f:
-                b64 = base64.b64encode(_f.read()).decode("ascii")
-        except Exception as e:
-            logger.warning(f"[IMAGE] 读取图片失败，已跳过: {im.get('filename')} ({e})")
-            continue
-        blocks.append({
-            "type": "image_url",
-            "image_url": {"url": f"data:{im.get('mime') or 'image/png'};base64,{b64}"},
-        })
-    return blocks
+    return content
 
 
 async def _stream_chat(message: str, session_id: str = None, web_search: str = "off",
                     user_id: int = None, public_id: str = None, show_thought: bool = False,
                     selected_skills: list = None, uploaded_files: list = None,
-                    selected_agents: list = None):
+                    selected_agents: list = None, hidden_user_message: bool = False):
     # 文件输出隔离使用对外不透明 public_id；缺失时回退到整数 user_id（兼容旧调用）
     pub_id = public_id if public_id is not None else user_id
     set_context(user_id=user_id, session_id=session_id)
+
+    # ---- 需求分诊（确定性规则，零模型调用）----
+    # 判断结果硬决定本轮工具集（见下方 _select_tools_by_verdict），不再只是
+    # 一句「供参考」的软提示。旧实现为分诊多调一次大模型、慢 1–3 秒，且结果
+    # 没人执行（关键词筛选那层根本不读它）——2026-11-29 改成规则后彻底去掉。
+    # 斜杠命令不走模型，无需分诊。
+    _verdict = _classify_intent(message) if not message.strip().startswith("/") else None
+    logger.info(
+        f"[ROUTER] 类型={_verdict['type']}({_verdict['label']}) "
+        f"形态={_verdict['shape']}" if _verdict else "[ROUTER] 命令/空消息，跳过分诊"
+    )
+
     # 角色级免确认（tools:execute_sensitive），整个对话只判定一次
     _role_exempt = _is_role_exempt(user_id)
     agent, _, registry, _, skill_registry = get_dependencies()
@@ -1411,6 +411,7 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
     # finally 仍会访问它来 diff 新文件。放在 try 内会 UnboundLocalError，
     # 表现为命令轮次抛异常、并被兜底存成「(本轮执行中断，未产生回复)」。
     _output_baseline = set()
+    _output_state = {}
     # 同上：命令轮次不进入迭代循环，finally 的审计仍要读 iteration。
     iteration = -1
 
@@ -1452,6 +453,15 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                 return
 
         llm, cfg = await _run_sync(_resolve_llm_client, user_id, session_id)
+        if llm is not None:
+            from urllib.parse import urlparse as _urlparse
+            logger.info(
+                f"对话模型: user={user_id} session={session_id or '-'} "
+                f"provider={cfg.get('provider_name') or '-'} "
+                f"model={cfg.get('model_name') or cfg.get('model_id') or '-'} "
+                f"base={_urlparse(cfg.get('base_url') or '').hostname or '-'} "
+                f"source={cfg.get('resolved_from') or '-'}"
+            )
         if llm is None:
             from server.database import get_user_by_id
             user = get_user_by_id(user_id)
@@ -1471,7 +481,7 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
         _run_id = uuid.uuid4().hex[:12]
         _usage_sink = None
         try:
-            from server.usage_store import make_sink as _make_usage_sink
+            from server.stores.usage import make_sink as _make_usage_sink
             _usage_sink = _make_usage_sink(
                 user_id=user_id, session_id=session_id, run_id=_run_id,
                 provider_name=cfg.get("provider_name", ""),
@@ -1526,22 +536,80 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
 
         system_prompt = (
             "你是一个智能助手，能够根据用户需求选择合适的工具。\n\n"
-            "工具使用原则：\n"
-            "1. 仔细阅读每个工具的 description（描述），判断是否与用户需求匹配\n"
-            "2. 只有当用户明确需要工具的功能时才调用工具，不要随意调用\n"
-            "3. 如果用户只是提问或聊天，直接回答即可，不需要调用任何工具\n"
-            "4. 生成文件用对应的保存工具：Word 用 save_word、Excel 用 save_excel、PDF 用 save_pdf、"
-            "PPT 用 save_ppt。用户说『放到 word 里』『保存为文档』都指 save_word\n"
-            "5. 如果用户问时间日期，使用 get_datetime 工具\n"
-            "6. 如果用户需要计算，使用 calculate 工具\n"
-            "7. 如果用户需要搜索最新/实时/外部信息（新闻、股价、最新版本、事实查证、教程、对比分析等），使用 web_search 工具；搜索结果会附带『来源: url』，请在回答末尾用『信息来源：』段落统一列出所有参考来源，每条格式为【标题】(完整URL)，例如：\n信息来源：\n- 【Macworld 新品路线图】(https://www.macworld.com/article/...)\n- 【新浪财经前瞻】(https://finance.sina.com.cn/...)\n"
-            "8. 如果需要读取某个已知具体网址的页面内容，用 fetch_url 工具"
-            "（沙箱内已按工具名对它放行网络，可抓公开网页）。抓取失败时不要换参数反复重试，"
-            "改用 web_search 找这个页面的摘要与相关信息\n"
-            "9. 如果用户需要农历转换，使用 convert_lunar 工具\n"
-            "10. 调用工具前先确认参数是否齐全，参数不齐时向用户询问\n"
-            "11. 工具返回以 `[搜索失败]` 或 `[抓取失败]` 开头时，那是故障不是资料："
-            "不要引用、不要据此编造，直接告诉用户失败了以及原因（如余额不足、Key 无效、站点抓不到）\n\n"
+            "先判断用户想要什么（最重要，决定后面做对做错）：\n"
+            "拿到一句话先归类，再按对应路径做：\n"
+            "1. 只想要一个回答、解释、建议、点评 → 直接回答，不用任何工具，也不生成文件\n"
+            "2. 想要一份能打开或下载的东西（文件、文档、表格、页面、应用） → 看下面『生成内容』\n"
+            "3. 想接入或操作外部平台（飞书、Notion、GitHub 等） → 看下面『MCP 服务』，"
+            "不要自己抓网页硬凑成一个服务\n"
+            "4. 想要一个现成能力或用户自己配的技能 → 先看下面『可用技能』一节有没有对得上的，"
+            "有就按它的说明用；内置的：算数用 calculate 工具、查时间日期用 get_datetime 工具、"
+            "农历转换用 convert_lunar 工具、读某个具体网页正文用 fetch_url 工具\n"
+            "5. 想了解最新或实时信息（新闻、股价、版本、事实查证、教程、对比）→ "
+            "用 web_search 工具；已知确切网址要读正文 → 用 fetch_url 工具\n\n"
+            "平台能力（在需要时使用，不要凭印象说没有）：\n"
+            "- 工作区：list_workspace_files 看当前会话文件；read_text/save_text 读写文本；"
+            "文件库和预览坞可查看产出。\n"
+            "- 技能：用户说「做一个能 X 的技能」时，用 create_user_skill 建**真正的用户技能**"
+            "（SKILL.md + 脚本），建完立即出现在技能面板；不要只把 SKILL.md 存成工作区文件、"
+            "再让用户自己去下载上传。改已有技能用 update_user_skill，删除用 delete_user_skill"
+            "（软删除，30 天内可 restore_user_skill 恢复）；动手前先 list_user_skills 查重，"
+            "同名技能不能直接新建。脚本是含 execute(...) 的完整 Python 源码，技能名用英文标识。\n"
+            "- 终端：terminal_run 在会话工作区执行命令；交互程序先用 terminal_run 启动，"
+            "再用 terminal_write 输入、terminal_read 读输出、terminal_close 关闭。"
+            "工作区内的终端生成/验证动作已自动放行；删除、安装依赖、联网、"
+            "越出工作区才会请求确认。不要用终端读写普通文本文件——用 read_text/save_text。\n"
+            "- 浏览器：browser_open 打开公网网页，browser_read 读正文，browser_click 点击，"
+            "browser_screenshot 截图；只支持 http/https 公网地址，拒绝 localhost/内网。"
+            "浏览器可访问任意公网链接（仍拒绝本机/内网）；终端和生成应用的出口遵守「应用联网」白名单。\n"
+            "- 图片：screenshot_app 截应用首屏；compose_image 用 HTML/SVG 生成多元素图片；"
+            "两者都会作为图片消息展示。**用户上传的图片/文档在会话工作区 uploads/ 下**，"
+            "清单会列在上下文中，用相对路径读取（如 uploads/x.png），不要猜绝对路径。"
+            "平台没有内置 OCR；生成应用需要 OCR 时，不要用自制模板匹配冒充可用，"
+            "先说明限制并让用户选真实 OCR/视觉接口或手动粘贴。\n"
+            "- 第三方前端库：list_vendor_libs/use_vendor；不要写 CDN。\n"
+            "- 应用联网：生成应用默认只能访问同源；需要外部 API 时，域名必须由管理员在"
+            "「设置 → 应用联网」加入白名单。需要密钥或不支持浏览器 CORS 的 API，"
+            "走 POST /api/apps/net/fetch，请求头里写 {secret:名字}，密钥由用户在"
+            "「个人密钥」里保存；绝不要把密钥明文写进应用代码。被 CSP 拦截时不要假装成功。\n\n"
+            "敏感操作与人类协作（重要）：\n"
+            "1. API Key、密码、验证码、MFA、支付、登录确认、管理员设置、安装系统软件、"
+            "删除大量文件、重启服务等，必须由人来完成；模型负责给出清晰步骤，不要索要或回显密钥。\n"
+            "2. 只有用户必须离开对话去完成的外部动作（登录、扫码、验证码、支付、"
+            "管理员授权、手动上传文件）才用「【需要你操作】」开头，列出 1/2/3 步和完成后的回报方式，"
+            "然后停下等待，不要反复重试或编造已完成。让用户在方案 A/B 中选、确认计划、"
+            "提供依赖包、安装依赖等普通问题，用正常对话提问，不要用这个标记，也不要生成操作卡。\n"
+            "3. 终端/浏览器动作涉及登录态或不可逆操作时，先说明影响并请求确认；"
+            "不要用终端绕过平台的权限、审批和网络白名单。\n\n"
+            "生成内容：先定成品形态，形态决定用哪个工具（重要）：\n"
+            "- 正式文档：Word/报告/合同/论文 → save_word 工具；表格/清单/数据 → save_excel 工具；"
+            "幻灯片/演示 → save_ppt 工具；PDF → save_pdf 工具。用户说『放到 word 里』『存成文档』"
+            "都指 save_word\n"
+            "- 网页/应用：页面、网页、网站、看板、仪表盘、可视化、小工具、能点能交互的东西 → "
+            "用 save_text 工具写一个完整 HTML 文档（从 <!DOCTYPE html> 开始），CSS/JS 都内联进这一个文件；"
+            "还要配图片或数据文件就用相同的 subdir 参数一起保存，页面里用 ./文件名 这种相对路径引用。"
+            "这样产出的 HTML 在对话里能直接点开、可交互\n"
+            "- 纯文本：Markdown/笔记/说明 → save_text 工具传 .md；"
+            "CSV/JSON/XML/YAML/代码/配置/日志 → save_text 工具传对应扩展名。"
+            "save_text 的 filename 必须带扩展名（如 报告.md、页面.html、数据.csv）\n"
+            "判断诀窍：用户说『页面/网页/应用/看板/可视化/能交互/能点按钮』就是 HTML 应用，不是 Word；"
+            "说『文档/报告/合同』才是 Word；说『表格/数据/清单』才是 Excel。"
+            "一句话里既要文档又要页面时两样都做，各用各的工具，不要拿文档工具凑网页。\n\n"
+            "工具使用原则（通用）：\n"
+            "1. 仔细阅读每个工具的 description（描述），判断是否与用户需求匹配；"
+            "只有用户明确需要时才调用，不要随意调用\n"
+            "2. 如果用户只是提问或聊天，直接回答，不要调用任何工具\n"
+            "3. 用户询问本平台怎么操作时，先调用 platform_help 查操作手册，再按手册回答；"
+            "手册没有写就直说没有，不要凭记忆编功能\n"
+            "4. 调用工具前先确认参数是否齐全，参数不齐时向用户询问\n"
+            "5. 工具返回以 `[搜索失败]` 或 `[抓取失败]` 开头时是故障不是资料："
+            "不要引用、不要据此编造，直接告诉用户失败了以及原因（如余额不足、Key 无效、站点抓不到）\n"
+            "6. fetch_url 抓取失败时不要换参数反复重试，改用 web_search 找这个页面的摘要与相关信息\n"
+            "8. 调试纪律：同一个问题连续 3 轮只是换 grep/sed/node 参数、没有得出新结论时，"
+            "停止调试并向用户说明卡在哪、试过什么；不要为了调试反复生成 test*.js / ocr2.js 等临时脚本，"
+            "也不要把它们留在 apps/ 交付目录里\n"
+            "7. 搜索结果会附带『来源: url』，请在回答末尾用『信息来源：』段落统一列出所有参考来源，"
+            "每条格式为【标题】(完整URL)，例如：\n信息来源：\n- 【Macworld 新品路线图】(https://www.macworld.com/article/...)\n- 【新浪财经前瞻】(https://finance.sina.com.cn/...)\n\n"
             "工具复用原则（重要）：\n"
             "1. 调用工具前，先检查对话历史中是否已有该工具的执行结果\n"
             "2. 如果之前的工具调用已经获取了所需数据，直接引用历史结果，不要重复调用\n"
@@ -1551,21 +619,12 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
             "    - 数据范围超出已有结果（如已有某范围数据但用户问范围外的内容）\n"
             "    - 数据可能已过期（时间敏感数据，如股市行情、实时路况等）\n"
             "4. 例如：之前已查到某数据，用户再问其中一部分，直接引用已有数据回答即可\n\n"
-            "回答风格原则（重要）：\n"
-            "优先使用自然段落进行回答，像人类对话一样流畅自然。只在必要时使用格式：\n"
-            "- 简短问答、闲聊、一般性解释：直接用自然段落回答，不要使用任何列表或格式标记\n"
-            "- 步骤说明、教程、操作指南：使用有序列表（1. 2. 3.）\n"
-            "- 多个并列要点：使用无序列表（- 开头）\n"
-            "- 数据对比、规格参数：使用表格（| 列1 | 列2 |）\n"
-            "- 代码、命令、配置：使用代码块（```）\n"
-            "- 引用、名言：使用引用块（> 开头）\n"
-            "核心原则：默认用自然段落，格式只在确实能提升可读性时才使用。不要为了格式化而格式化。\n\n"
-            "回答简洁原则（重要）：\n"
-            "1. 直接回答用户问题，不要过度展开或添加用户未询问的额外信息\n"
-            "2. 优先给出核心结论或答案，必要时再补充简要说明\n"
-            "3. 如果用户没有明确要求详细分析，默认给出简洁版本\n"
-            "4. 避免重复表述，每句话都应有信息增量\n"
-            "5. 对于简单问题，用1-3句话回答即可，不要展开成段落\n\n"
+            "回答风格与简洁原则（重要）：\n"
+            "默认用自然段落回答，像日常对话一样流畅；简单问题 1–3 句说完，先给结论再补必要说明，"
+            "不要过度展开、不要重复表述、不要加用户没问的内容。格式只在能提升可读性时才用："
+            "步骤用有序列表（1. 2. 3.），并列要点用无序列表（- 开头），"
+            "数据对比用表格（| 列 | 列 |），代码/命令/配置用代码块（```），引用用引用块（> 开头）。"
+            "不要为了格式化而格式化。\n\n"
             "文件输出路径原则（重要）：\n"
             "1. 当用户请求生成文件（Word/Excel/图片/文本等）并询问结果位置时，只需告知「文件已生成：文件名」，"
             "只写文件名本身（如 苹果2026秋季发布会新品汇总.docx），严禁输出 document_output/.../ 开头的完整磁盘路径，"
@@ -1574,28 +633,66 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
             "上传文件版本原则（重要）：\n"
             "1. 当用户上传了文件（尤其是再次上传同名或新版本文档）并要求基于文件优化/生成新文档时，"
             "必须以「最新上传版本」的文件内容为准，忽略对话历史中基于旧版本文件得出的结论。\n"
-            "2. 文件上下文注入时每个文件都带有「上传于 时间」与「最新/较早版本」标记，请优先参考标注为最新上传版本的内容。"
+            "2. 文件上下文注入时每个文件都带有「上传于 时间」与「最新/较早版本」标记，请优先参考标注为最新上传版本的内容。\n\n"
+            "应用依赖边界（重要）：生成的应用在浏览器里运行，只能使用浏览器 API 或"
+            "`use_vendor` 复制到 `apps/{app}/vendor/` 的本地文件；不要用终端 `which`、"
+            "`ls /Applications`、`python -c import ...` 去搜宿主机 OCR/Chrome/系统库，"
+            "宿主机装了也不等于应用能用。平台没有内置 OCR，需要 OCR 先说明限制，"
+            "再选工作区内的 JS/WASM 引擎或手动粘贴，不要把宿主二进制路径写进应用。\n\n"
+            "应用文件组织（重要）：\n"
+            "1. 生成 HTML/CSS/JS 应用时，save_text 的 subdir 填应用名（如 racing-game），"
+            "同一应用的 html/css/js 全部用同一个 subdir，它们会落在工作区的 apps/应用名/ 下，"
+            "页面里用 ./style.css、./app.js 相对引用即可；多个页面也可以放在同一应用目录里互相跳转。\n"
+            "2. 普通文档/数据用 files/ 目录；不要把一个应用的资源拆到不同目录。\n"
+            "3. 需要第三方前端库（图表/3D/可视化等）时，先调用 list_vendor_libs 看本地目录，"
+            "再调用 use_vendor(lib, version, app) 复制到 apps/应用名/vendor/；"
+            "HTML 只能写 ./vendor/xxx.js 相对路径，禁止写 CDN 外链（CSP 会拦截），"
+            "也不要自己实现下载/curl。\n"
+            "4. 生成或修改 HTML 应用后，调用 screenshot_app(app=应用名) 截一张首屏图；"
+            "需要多元素图片/信息图/海报时，用 compose_image(html=..., width=..., height=...)。"
+            "截图和合成图会自动作为图片消息展示给用户，不需要再让用户手动截图。\n"
+            "5. 修改/验证应用时优先 read_text 读原文，不要用 sed/grep 反复翻同一个文件；"
+            "语法检查、脚本运行合并成一条 terminal_run 命令（或一次 commands 数组），"
+            "不要每查一个小点就单独跑一次；临时脚本放 .scratch/，交付前清理，不要留在 apps/ 里。\n"
+            "6. 应用需要外部 API 时直接 fetch；域名必须由管理员在「设置 → 应用联网」加入白名单。"
+            "如果需要密钥或上游不支持 CORS，应用统一 POST /api/apps/net/fetch，"
+            "headers 里写 {secret:名字}（服务端按当前用户解析），不要把密钥明文写进前端。"
+            "如果被 CSP 拦截，不要假装成功，告诉用户需要先把这个域名加进白名单。\n\n"
+            "文件修改原则（重要）：\n"
+            "1. 用户说「改一下 / 调整 / 优化 / 重写 / 换个风格」本会话已产出的文件时，"
+            "先用 read_text 读取原文件，在原文基础上改，再用保存工具以**同一个文件名**覆盖。\n"
+            "2. 不要自动新建 -v2、-final、-新版 之类的新文件；只有用户明确说「另存为 / 保留原版 / 生成新版本」时才换名字。\n"
+            "3. 生成文件类需求必须真正调用 save_* 把内容写入文件；不要只在回答里贴源码，"
+            "也不要在没调用工具时声称已生成（用户明确说「只要代码」时除外）。\n"
+            "4. 只有在保存工具返回「文件已成功保存」之后，才能在回答里写「文件已生成：文件名」；"
+            "没有真正调用保存工具时，绝不能说已生成。"
         )
+        # 应用视觉：用户明确要求优先；没要求时模型自己定，种子只作参考。
+        try:
+            _vseed = zlib.crc32(f"{session_id or ''}:{len(messages)}".encode("utf-8"))
+            _vdirection = _APP_VISUAL_DIRECTIONS[_vseed % len(_APP_VISUAL_DIRECTIONS)]
+        except Exception:
+            _vdirection = _APP_VISUAL_DIRECTIONS[0]
+        if _STYLE_HINT_RE.search(message or ""):
+            system_prompt += (
+                "\n\n【应用视觉】用户已经明确指定了风格/配色/背景，严格按用户要求生成，"
+                "不要套用平台或模型的默认皮肤，也不要用视觉种子覆盖用户要求。\n"
+            )
+        else:
+            system_prompt += (
+                "\n\n【应用视觉】用户没有指定风格，由你根据应用主题自行决定；如果拿不准，"
+                f"可以参考这个方向（不是强制）：{_vdirection}\n"
+                "背景优先纯色、纸张纹理或单色/双色渐变，不要默认「深色底 + 蓝紫径向渐变」，"
+                "同一会话的多个应用要明显不同。生成后可以一句话说明选了什么视觉方向。\n"
+            )
+        system_prompt += _build_existing_output_files_prompt(pub_id, session_id)
 
-        # MCP 相关（重要）：模型默认会用别家客户端的常识回答，那些常识在这里是错的。
-        # 只写会改变行为的部分：配置在哪、要不要重启、有没有现成工具可用。
-        system_prompt += (
-            "\n\nMCP 服务（重要）：\n"
-            "1. 本平台的 MCP 服务配在界面里的「MCP 服务」：逐条改用列表，整批改用里面的「配置清单」"
-            "（那是一份 JSON 视图，能整段复制出去）。它不在磁盘上的配置文件里，"
-            "改完下一句话就生效，**不需要重启服务，也不需要重启客户端**。"
-            "不要照搬别家客户端「改完重启」的说法。\n"
-            "2. 用户问「我接了哪些服务」「某个服务为什么用不了」时，用 mcp_list 工具查现状，不要凭印象回答。\n"
-            "3. 用户给了一个 MCP 地址或一行命令、想知道能提供什么时，用 mcp_probe 工具先探一次，"
-            "按真实返回回答（有哪些工具、要不要密钥）。探不通就如实说卡在哪一步。\n"
-            "4. 要替用户建一条记录时用 mcp_add 工具：它建出来是**关闭**的，密钥也只能用户本人在界面里填，"
-            "你不要索取密钥、也不要代替用户填写。\n"
-            "5. 读到「本地命令型 / stdio」的服务说明时：这类服务本平台直接支持，把那一行命令填进去就行，"
-            "不需要装桥接层、不需要另外起一个 HTTP 服务。\n"
-            "6. 用户想「导出配置」「搬到别的客户端」「一次改好几个服务」时，告诉他用「配置清单」："
-            "点「复制」拿到的那份是标准格式，粘到 Claude Desktop / Cursor 就能用。"
-            "但那份里不含密钥，换个地方要各自重新填一次 —— 这是有意的，别建议他在清单里放密钥。\n"
-        )
+        # MCP 规则按需注入（改动3）：这 6 条每轮都发要 ~580 字符，哪怕只是问「你好」。
+        # 只有分诊判为外部平台类，或用户消息里真的提到接入/密钥/服务清单时才注入。
+        # 判据用规则表达式（与分诊同一套语义），不依赖后面的工具筛选结果。
+        from agent.intent_router import needs_mcp_context as _needs_mcp
+        if _needs_mcp(message, _verdict):
+            system_prompt += _build_mcp_prompt()
 
         if web_search == "off":
             system_prompt += (
@@ -1631,10 +728,12 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
         _dir_image_count = 0
 
         if session_id and user_id:
-            upload_dir = os.path.join(
-                os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-                "document_output", str(pub_id), "uploads", session_id
-            )
+            _proj = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            from agent.session_files import ensure_uploads_dir, existing_uploads_dir
+            # 新上传统一进工作区；历史两代旧目录在这里一次性迁进来
+            upload_dir = ensure_uploads_dir(_proj, str(pub_id), session_id)
+            if not os.path.isdir(upload_dir):
+                upload_dir = existing_uploads_dir(_proj, str(pub_id), session_id)
             if os.path.isdir(upload_dir):
                 _all_in_dir = [os.path.join(upload_dir, f) for f in os.listdir(upload_dir)
                                if os.path.isfile(os.path.join(upload_dir, f)) and not f.startswith(".")]
@@ -1696,10 +795,20 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                     )
                     if _idx_prompt:
                         system_prompt += _idx_prompt
+                    # 上传文件清单：把 uploads/ 相对路径直接给模型，别让它猜绝对路径
+                    _upload_prompt = _build_upload_index_prompt(
+                        _all_names, _selected_docs, uploaded_files, _IMG_EXT,
+                    )
+                    if _upload_prompt:
+                        system_prompt += _upload_prompt
 
                     # 【图片口径】"这一轮到底送了几张图"必须留日志。
                     # 界面上的 chip 可能是上一次渲染残留，不能当事实（2026-10-24 用户
                     # 问"没粘贴为什么也带给模型"，只能靠这行日志回答）。
+                    logger.info(
+                        f"[UPLOADS] session={session_id} dir={upload_dir} "
+                        f"files={len(_all_names)} images={_dir_image_count}"
+                    )
                     logger.info(
                         f"[IMAGES] session={session_id} 本轮上报 "
                         f"{len(uploaded_files or [])} 个文件；目录图片 {_dir_image_count} 张；"
@@ -1726,26 +835,56 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                     f"不要凭空猜测或虚构图片内容；可建议用户切换到支持视觉的模型。"
                 )
 
+        if session_id:
+            logger.info(
+                f"[IMAGES] session={session_id} vision={getattr(gateway, 'supports_vision', None)} "
+                f"blocks={len(_image_blocks)} pending={len(_pending_images)}"
+            )
+
         # 注入技能上下文
         if skill_registry and user_id:
             skill_context = await _run_sync(
-                _build_skill_context, user_id, skill_registry, list(selected_skills or [])
+                _build_skill_context, user_id, skill_registry, list(selected_skills or []),
+                message, _verdict,
             )
             if skill_context:
                 system_prompt += "\n" + skill_context
+
+        # ---- 复合任务规划（按需触发）----
+        # 只有明确「分步/并行/多产物」的需求才多花一次轻量模型调用做拆解；
+        # 简单问答直接跳过，不为它多付一次模型调用的延迟与 token。
+        try:
+            from agent.planner import should_plan as _should_plan, make_plan as _make_plan, build_plan_hint as _build_plan_hint
+            if _should_plan(message, _verdict):
+                _plan = await _run_sync(_make_plan, llm, message)
+                _plan_hint = _build_plan_hint(_plan)
+                if _plan_hint:
+                    system_prompt += _plan_hint
+        except Exception as _pe:
+            logger.warning(f"任务规划跳过（不影响对话）: {_pe}")
 
         # ---- 用户长期记忆（每位用户一份，四段）----
         # 位置有讲究：放在技能之后、用户显式勾选之前。
         # 显式勾选的技能是「这一轮就想用它」，优先级最高；长期记忆次之；通用提示垫底。
         # 总开关关掉或四段全空时 build_prompt 返回空串，等于不注入 ——
         # 不注入的那一轮，请求里就真的不该出现这段，否则废 token 也废注意力。
+        # 这一轮实际用了哪几条记忆：随回答一起给前端，回答底部才能显示
+        # 「参考了 N 条记忆」。以前只有 token 计数，用户无法确认记忆是否生效。
+        _memory_trace = None
         try:
-            from server.memory_store import get_memory as _get_memory
-            from server.memory_store import build_prompt as _build_memory_prompt
-            _memory_prompt = _build_memory_prompt(_get_memory(user_id))
+            from server.stores.memory import get_memory as _get_memory
+            from server.stores.memory import build_prompt as _build_memory_prompt
+            _mem_stats = {}
+            _memory_prompt = _build_memory_prompt(_get_memory(user_id), message, stats=_mem_stats)
             if _memory_prompt:
                 system_prompt += "\n\n" + _memory_prompt
-                logger.debug(f"[MEMORY] 注入记忆 {len(_memory_prompt)} 字符 (user={user_id})")
+                _memory_trace = {
+                    "used": int(_mem_stats.get("used") or 0),
+                    "items": _mem_stats.get("items") or [],
+                }
+                logger.debug(
+                    f"[MEMORY] 注入记忆 {len(_memory_prompt)} 字符、"
+                    f"{_memory_trace['used']} 条 (user={user_id})")
         except Exception as _e:
             logger.warning(f"[MEMORY] 记忆注入失败（不影响对话）: {_e}")
 
@@ -1770,7 +909,7 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
         # 用户显式勾选的智能体：只把白名单内的名字写成「优先委派」，
         # 不伪造工具调用、不替换主模型的编排权（否则会丢流式与审计）。
         if selected_agents:
-            _agents = _collect_selected_agents(selected_agents)
+            _agents = _collect_selected_agents(selected_agents, user_id)
             if _agents:
                 system_prompt += (
                     "\n\n【用户在本轮明确指定优先委派给以下智能体，"
@@ -1781,6 +920,24 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                     f"\n- {name}：调用 delegate_{name} 工具" for name in _agents
                 )
                 logger.info(f"用户显式指定智能体 (user={user_id}): {_agents}")
+
+        # 需求分诊已在请求开头用规则完成（_verdict），结论通过工具集硬接管生效，
+        # 不再往提示词里注入「供参考」软提示——那既浪费 token 又没人执行。
+
+        # 只发附件、没有文字时，明确告诉模型这是完整一轮输入，别要求用户再描述一遍。
+        if not message.strip() and (uploaded_files or []):
+            system_prompt += (
+                "\n\n用户本轮没有输入文字，只发送了附件（图片/文档）。"
+                "请直接查看或读取这些附件，主动给出有用的分析、结果或下一步；"
+                "不要要求用户先把内容再打一遍。"
+            )
+
+        # 模型侧给一个兜底文字块：部分 OpenAI 兼容网关不接受完全空的 content。
+        # 这句只存在于本轮请求，不写进会话历史，也不显示在用户气泡里。
+        _model_message = message
+        if not _model_message.strip():
+            _model_message = ("请查看我本轮发送的图片。" if _image_blocks
+                              else "请查看我本轮发送的附件。")
 
         chat_messages = [{"role": "system", "content": system_prompt}]
 
@@ -1793,10 +950,10 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
         if _image_blocks:
             chat_messages.append({
                 "role": "user",
-                "content": [{"type": "text", "text": message}] + _image_blocks,
+                "content": [{"type": "text", "text": _model_message}] + _image_blocks,
             })
         else:
-            chat_messages.append({"role": "user", "content": message})
+            chat_messages.append({"role": "user", "content": _model_message})
 
         cached_hint = _extract_cached_tool_context(messages)
         if cached_hint:
@@ -1816,10 +973,23 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
             _get_disabled_skills(user_id), _sandbox_pool_ref,
             llm,
         )
+        # 用户自建智能体的委派工具同理：按当前用户对账，前缀 u{db_id}__ 隔离，
+        # 不进全局注册表（否则 A 的智能体会出现在 B 的工具清单里）。
+        try:
+            from server.agent_tools import ensure_user_agents as _ensure_user_agents
+            _agent_pool_ref = None
+            try:
+                from server.main import get_agent_pool
+                _agent_pool_ref = get_agent_pool()
+            except Exception:
+                pass
+            await _run_sync(_ensure_user_agents, registry, _agent_pool_ref, user_id)
+        except Exception as e:
+            logger.warning(f"用户智能体工具同步失败（不影响本轮对话）: {e}")
         # MCP 工具同理：启动时不知道是谁在用，这里按当前用户对账一次
         # （纯库读 + 注册表操作，不联网；需要新清单时由面板的「测试」按钮拉）。
         try:
-            from server.mcp_tools import ensure_mcp_tools as _ensure_mcp_tools
+            from server.mcp.tools import ensure_mcp_tools as _ensure_mcp_tools
             await _run_sync(_ensure_mcp_tools, registry, user_id)
         except Exception as e:
             logger.warning(f"MCP 工具同步失败（不影响本轮对话）: {e}")
@@ -1827,7 +997,68 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
             _filter_disabled_tools, registry.get_all_openai_specs(), user_id,
             skill_registry, web_search == "off"
         )
-        tool_specs = await _run_sync(select_tools_by_intent, message, _all_specs, user_id)
+        # 用户显式勾选的技能/智能体：对应工具强制保留，绝不能被分诊的分组筛掉
+        # （用户已经明确说"这轮就用它"，被筛掉等于功能静默失效）。
+        _force_tools = set()
+        if selected_agents:
+            for _n in _collect_selected_agents(selected_agents, user_id):
+                _force_tools.add(f"delegate_{_n}")
+        if selected_skills and skill_registry and user_id:
+            for _sk in _collect_selected_skills(skill_registry, user_id, selected_skills):
+                for _sc in getattr(_sk, "scripts", []) or []:
+                    _force_tools.add(_sc.name)
+        try:
+            _is_admin = _is_admin_user(user_id)
+        except Exception:
+            _is_admin = False
+        _access_mode = trust_store.get(session_id, user_id).get("mode", "workspace")
+        if _access_mode == "full" and not _is_admin:
+            _access_mode = "workspace"
+        _access_mode = _access_mode if _access_mode in ("read", "workspace", "full") else "workspace"
+        # 访问范围要告诉模型，而不是只把工具从 specs 里静默摘掉：否则模型看不到
+        # save_* 就会编「平台没有这个能力」，用户也得不到「切到工作区模式」的提示。
+        if _access_mode == "read":
+            system_prompt += (
+                "\n\n【访问范围：仅可查看】本轮不能写文件、生成图片或执行命令；"
+                "save_* / compose_image / run_command / terminal_* 等工具不可用。"
+                "不要声称已经生成或修改任何文件；如果用户需要写文件，明确提示他切换到"
+                "「工作区内修改」后重试。"
+            )
+        elif _access_mode == "workspace":
+            system_prompt += (
+                "\n\n【访问范围：工作区内修改】写文件与修改工作区内容直接放行；"
+                "删除、安装依赖、联网、提权、越界才需要审批。工具返回成功之前，"
+                "不要声称文件已生成；审批被拒绝时如实说明。"
+            )
+        system_prompt += (
+            "\n\n【结果真实性】工具结果是唯一事实源：不要根据文件大小、图片数量或"
+            "一次 ls 输出推断文件内容；保存类工具返回 [排版提示] 警告时必须修复并重试，"
+            "不要把空白文档说成已完成。"
+        )
+        if _access_mode == "read":
+            _all_specs = [sp for sp in _all_specs
+                          if _tool_in_access_scope(sp.get("function", {}).get("name", ""),
+                                                   "read", _is_admin)]
+        elif _access_mode == "workspace":
+            _all_specs = [sp for sp in _all_specs
+                          if _tool_in_access_scope(sp.get("function", {}).get("name", ""),
+                                                   "workspace", _is_admin)]
+        tool_specs = await _run_sync(
+            _select_tools_by_verdict, message, _verdict, _all_specs,
+            _force_tools, _is_admin,
+        )
+        logger.info(
+            f"[ROUTER] 工具集 {len(_all_specs)} → {len(tool_specs)} "
+            f"(user={user_id}, 强制保留 {len(_force_tools)})"
+        )
+        if _user_forbids_tools(message):
+            tool_specs = []
+            system_prompt += (
+                "\n\n【用户本轮明确要求不要再调用工具/不要再调某个调试动作。"
+                "本轮禁止调用任何工具，直接用已有上下文回答；不要用「先读文件确认」"
+                "绕过这条要求。】"
+            )
+            logger.info(f"[NO_TOOLS] 用户明确禁用工具，本轮 tools=[] (user={user_id})")
 
         # 【上下文用量快照】此刻 chat_messages 与 tool_specs 都是本轮真实要发给模型的内容，
         # 在这一刻量最准（system 里含技能/记忆/文档索引、消息已被 /reset 与压缩裁过）。
@@ -1859,12 +1090,22 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
         #    终结后账本里当然没有它的行 —— 会被误判成「未记账异常」，污染看板。
         #    终结在 _run_chat_background 的 finally（成功/失败/取消都会走到）。
         try:
-            from server.usage_store import mark_pending
+            from server.stores.usage import mark_pending
             mark_pending(session_id, user_id)
         except Exception:
             pass
+        # v2：老会话没有工作区时在这里补建，保证后续工具产出有地方落
+        if session_id and pub_id is not None:
+            try:
+                from agent.session_files import ensure_workspace
+                ensure_workspace(
+                    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                    str(pub_id), session_id)
+            except Exception:
+                pass
         # 本轮对话开始前的产出文件基线，用于结束前 diff 出新增文件并推送给前端
-        _output_baseline = _snapshot_output_files(pub_id)
+        _output_baseline = _snapshot_output_files(pub_id, session_id)
+        _output_state = _snapshot_output_state(pub_id, session_id)
         # 迭代级防护状态（防止模型陷入“调用-失败/诊断-再调用”死循环）
         _loop_state = new_loop_state(_output_baseline)
         _guard_events_sent = 0   # 已落审计的防护事件游标（evaluate 每轮往 guard_events 追加）
@@ -1889,6 +1130,9 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                 logger.debug(f"迭代开始 iteration={iteration + 1}/{max_iterations} (user={user_id}, session={session_id or '-'})")
                 if iteration == 0:
                     yield f"data: {json.dumps({'type': 'status', 'content': '正在处理...'})}\n\n"
+                # ReAct 步骤边界：前端据此把「思考 + 工具」归到同一步，
+                # 而不是把每个思考片段、每次工具调用都摊成独立一行。
+                yield f"data: {json.dumps({'type': 'step_start', 'iteration': iteration + 1, 'max': max_iterations})}\n\n"
 
                 full_content = ""
                 full_reasoning = ""
@@ -1915,7 +1159,7 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                             full_reasoning += reasoning_text
                             _assistant_content_produced = True
                             if _display_thought:
-                                yield f"data: {json.dumps({'type': 'thought', 'content': reasoning_text})}\n\n"
+                                yield f"data: {json.dumps({'type': 'thought', 'iteration': iteration + 1, 'content': reasoning_text})}\n\n"
 
                         if chunk.get("content"):
                             content = chunk["content"]
@@ -1933,7 +1177,7 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                                         if think_end != -1:
                                             think_text = _stream_buf[:think_end]
                                             if think_text.strip():
-                                                yield f"data: {json.dumps({'type': 'thought', 'content': think_text})}\n\n"
+                                                yield f"data: {json.dumps({'type': 'thought', 'iteration': iteration + 1, 'content': think_text})}\n\n"
                                             _stream_buf = _stream_buf[think_end + len("</thinking>"):]
                                             _in_thinking = False
                                             continue
@@ -1944,7 +1188,7 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                                                 break
                                         if safe_len > 0:
                                             if _stream_buf[:safe_len].strip():
-                                                yield f"data: {json.dumps({'type': 'thought', 'content': _stream_buf[:safe_len]})}\n\n"
+                                                yield f"data: {json.dumps({'type': 'thought', 'iteration': iteration + 1, 'content': _stream_buf[:safe_len]})}\n\n"
                                             _stream_buf = _stream_buf[safe_len:]
                                         break
                                     start_tag = _stream_buf.find("<thinking>")
@@ -1996,7 +1240,9 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                         f"iteration={iteration + 1}, attempt={_llm_attempts}): {e}",
                         exc_info=True,
                     )
-                    if _llm_attempts <= 1:
+                    # 僵死的上游不会因为「再试一次」就恢复：重试只会再挂同样久
+                    # （用户看到的就是「跑了半小时的任务」，而且停止也没反应）。
+                    if _llm_attempts <= 1 and not isinstance(e, LLMIdleTimeout):
                         yield f"data: {json.dumps({'type': 'status', 'content': '模型调用异常，正在重试...'})}\n\n"
                         continue  # 重试当前迭代（应对网络抖动 / 临时上游错误）
                     try:
@@ -2004,42 +1250,91 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                         _msg = describe_llm_error(e, getattr(llm, "_base_url", "") or "")
                     except Exception:
                         _msg = str(e)[:200]
+                    if isinstance(e, LLMIdleTimeout):
+                        _msg = (f"{_msg} —— 模型服务没有把数据流回来，不是本平台卡住。"
+                                "可以直接发「继续」重试，或换一个模型再试")
                     yield f"data: {json.dumps({'type': 'error', 'content': f'模型调用失败: {_msg}'})}\n\n"
                     return
 
                 if reasoning_field is None and _stream_buf.strip():
                     if _in_thinking:
                         # 流结束时有未闭合的 <thinking> 标签，作为思考内容输出
-                        yield f"data: {json.dumps({'type': 'thought', 'content': _stream_buf})}\n\n"
+                        yield f"data: {json.dumps({'type': 'thought', 'iteration': iteration + 1, 'content': _stream_buf})}\n\n"
                     else:
                         yield f"data: {json.dumps({'type': 'token', 'content': _stream_buf})}\n\n"
+
+                # 每一轮的思考都留档：ReAct 轨迹需要「第 N 步想了什么」，
+                # 不能只保存最后一轮（旧实现只看得到收尾那段）。
+                _iter_thought = ""
+                if reasoning_field is not None:
+                    if full_reasoning and _display_thought:
+                        _iter_thought = full_reasoning
+                else:
+                    _inline_thinking, _ = _split_thinking(full_content)
+                    if _inline_thinking and _display_thought:
+                        _iter_thought = _inline_thinking
+                if _iter_thought:
+                    all_thoughts.append(_iter_thought)
 
                 if not tool_calls:
                     if all_tool_calls:
                         yield f"data: {json.dumps({'type': 'tool_summary', 'tools': all_tool_calls})}\n\n"
 
                     if reasoning_field is not None:
-                        if full_reasoning and _display_thought:
-                            all_thoughts.append(full_reasoning)
                         answer = full_content
                     else:
                         thinking, answer = _split_thinking(full_content)
-                        if thinking and _display_thought:
-                            all_thoughts.append(thinking)
 
-                    # 结束前推送本轮新增的产出文件，让前端在对话内可见可下载
-                    _new_files = _collect_new_output_files(pub_id, _output_baseline)
-                    if _new_files:
-                        yield f"data: {json.dumps({'type': 'files_created', 'files': _new_files}, ensure_ascii=False)}\n\n"
+                    # 声称“文件已生成”但本轮没有成功保存：不要静默保留假声明
+                    _save_ok = any(
+                        (t.get("name") or "").startswith("save_") and not t.get("error")
+                        for t in (all_tool_calls or [])
+                    )
+                    if answer and not _save_ok and re.search(r"文件(?:已|已经)生成\s*[：:]", answer):
+                        _claim_note = (
+                            "\n\n> ⚠️ 本轮没有实际写入文件（没有成功调用保存工具），"
+                            "上面的「文件已生成」不作数。请重新发送需求。"
+                        )
+                        answer += _claim_note
+                        yield f"data: {json.dumps({'type': 'token', 'content': _claim_note}, ensure_ascii=False)}\n\n"
+                        agent_audit.record_event(
+                            "file_claim_without_save",
+                            session_id=session_id, user_id=user_id,
+                            detail=(answer or "")[:200],
+                        )
 
-                    # 同步保存助手回复到 DB（在发 done 之前，确保刷新不丢）
+                    # 结束前推送本轮新增/被改写的产出文件，让前端在对话内可见可下载。
+                    # 图片单独走 images，由前端渲染成气泡内图片，而不是文件卡片。
+                    _all_new_files = _collect_new_output_files(
+                        pub_id, _output_baseline, session_id, baseline_state=_output_state)
+                    _new_files, _new_images = _split_output_images(_all_new_files)
+                    # 生成/改动了应用首屏时自动补截图；模型显式调用过 screenshot_app
+                    # 的话 preview.png 已在 _new_images 里，不会重复截。
+                    try:
+                        from server.screenshot_service import auto_screenshot_apps
+                        _new_images += await asyncio.to_thread(
+                            auto_screenshot_apps, _new_files, _new_images, pub_id, session_id)
+                    except Exception as _se:
+                        logger.warning(f"[SCREENSHOT] 自动截图跳过: {_se}")
+                    if _new_files or _new_images:
+                        yield f"data: {json.dumps({'type': 'files_created', 'files': _new_files, 'images': _new_images}, ensure_ascii=False)}\n\n"
+
+                    # 不再生成 human_action 操作卡：文本回复已经足够，用户直接回一句话
+                    # 即可。保留 Markdown 正文，只去掉裸标记，避免历史消息里再出现卡片。
+                    _human_action = ""
+                    if "【需要你操作】" in (answer or ""):
+                        answer = (answer or "").replace("【需要你操作】", "").lstrip()
+                        full_content = (full_content or "").replace("【需要你操作】", "").lstrip()
                     _ast_saved = _save_assistant_message_immediate(
                         session_id, answer, full_content,
                         search_info, all_thoughts, all_tool_calls, user_id,
                         files=_new_files if _new_files else None,
+                        images=_new_images if _new_images else None,
+                        human_action=None,
+                        memory=_memory_trace,
                     )
 
-                    yield f"data: {json.dumps({'type': 'done'})}\n\n"
+                    yield f"data: {json.dumps({'type': 'done', 'memory': _memory_trace}, ensure_ascii=False)}\n\n"
                     _done_sent = True
 
                     # 后处理（标题生成等非关键操作）放到后台任务，避免阻塞流关闭
@@ -2050,6 +1345,7 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                         "all_tool_calls": all_tool_calls, "llm": llm,
                         "user_id": user_id, "iteration": iteration,
                         "_assistant_already_saved": _ast_saved,
+                        "human_action": _human_action,
                     }
                     threading.Thread(target=_post_process_done, kwargs=_captured, daemon=True).start()
                     _messages_saved = True
@@ -2064,15 +1360,6 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                         )
                     return
 
-                if full_content:
-                    if reasoning_field is not None:
-                        if full_reasoning:
-                            all_thoughts.append(full_reasoning)
-                    else:
-                        thinking, _ = _split_thinking(full_content)
-                        if thinking:
-                            all_thoughts.append(thinking)
-
                 assistant_msg = {
                     "role": "assistant",
                     "content": full_content,
@@ -2085,10 +1372,23 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                 # ===== 工具执行（含敏感操作审批门）=====
                 # 1) 分流：免审批 / 待审批（自伤型一律待审批并标 selfharm，
                 #    批准后延迟到本轮结束、消息落库之后才执行 —— 流中执行会自杀）
+                # 传工作区路径：终端策略据此判断「路径是否在工作区内」，工作区内的
+                # 写文件/跑脚本自动放行；删除、安装、联网、越界仍走审批。
+                _workspace = None
+                try:
+                    from agent.session_files import workspace_dir as _ws_dir
+                    _proj = os.path.dirname(os.path.dirname(os.path.dirname(
+                        os.path.abspath(__file__))))
+                    _workspace = _ws_dir(_proj, str(pub_id), session_id)
+                except Exception:
+                    _workspace = None
                 _safe, _pending = _classify_tool_calls(
-                    registry, tool_calls, session_id, user_id, iteration)
+                    registry, tool_calls, session_id, user_id, iteration,
+                    workspace=_workspace)
 
                 # 2) 敏感工具审批门（逐项否决；会话信任 / 角色免确认则跳过）
+                # 终端工作区内命令已在 _classify_tool_calls 中直接归入免审批；
+                # 删除/安装/联网/提权仍在这里逐项确认。
                 _results_by_id = {}
                 if _pending:
                     _trusted = trust_store.is_trusted(session_id, user_id)
@@ -2106,6 +1406,9 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                             "args": _mask_tool_args(p["name"], p["args"]),
                             "risk": registry.get_risk_level(p.get("key") or p["name"]),
                             "desc": registry.describe_tool_risk(p.get("key") or p["name"], p["args"]),
+                            "detail": _approval_detail(p["name"], p["args"], _workspace or ""),
+                            "skill": p.get("skill"),
+                            "skill_summary": _skill_manifest_summary(p.get("skill")),
                         } for p in _pending]
                         audit_log("APPROVAL_SKIP", session=session_id, user=user_id,
                                    reason=_reason, tools=[i["tool"] for i in _items])
@@ -2127,11 +1430,12 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                                 _results_by_id[p["tc"].get("id", "")] = {
                                     "name": p["name"], "arguments": p["args"],
                                     "result": "已免确认批准：将在本轮回复完成后执行（服务将重启，连接会短暂中断）",
+                                    "error": False,
                                     "tool_call_id": p["tc"].get("id", ""),
                                 }
                             else:
                                 _results_by_id[p["tc"].get("id", "")] = None  # 待执行
-                            yield f"data: {json.dumps({'type': 'tool_call', 'name': p['name'], 'arguments': p['args']}, ensure_ascii=False)}\n\n"
+                            yield f"data: {json.dumps({'type': 'tool_call', 'name': p['name'], 'arguments': p['args'], 'id': p['tc'].get('id', ''), 'iteration': iteration + 1}, ensure_ascii=False)}\n\n"
                     else:
                         _items = [{
                             "item_id": p["tc"].get("id", ""),
@@ -2139,8 +1443,14 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                             "args": _mask_tool_args(p["name"], p["args"]),
                             "risk": registry.get_risk_level(p.get("key") or p["name"]),
                             "desc": registry.describe_tool_risk(p.get("key") or p["name"], p["args"]),
+                            "detail": _approval_detail(p["name"], p["args"], _workspace or ""),
+                            "skill": p.get("skill"),
+                            "skill_summary": _skill_manifest_summary(p.get("skill")),
                         } for p in _pending]
                         _gid, _ = approval_store.create(session_id, user_id, _items)
+                        _task_for_approval = get_running_task(session_id)
+                        if _task_for_approval:
+                            _task_for_approval.mark_waiting_approval()
                         yield f"data: {json.dumps({'type': 'approval_required', 'group_id': _gid, 'session_id': session_id, 'items': _items}, ensure_ascii=False)}\n\n"
                         # ---- 审计：记录发起了哪些敏感操作、等待用户决策 ----
                         agent_audit.record_approval_requested(
@@ -2149,11 +1459,11 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                             iteration=iteration,
                         )
                         _approval_t0 = time.time()
-                        try:
-                            _decisions = await asyncio.wait_for(approval_store.wait(_gid), timeout=600)
-                        except asyncio.TimeoutError:
-                            _decisions = {it["item_id"]: "reject" for it in _items}
-                            logger.warning(f"审批等待超时，自动拒绝 (session={session_id}, group={_gid})")
+                        # 不设审批超时：用户未处理时任务保持等待，页面刷新/重连可恢复卡片。
+                        _decisions = await approval_store.wait(_gid)
+                        _task_for_approval = get_running_task(session_id)
+                        if _task_for_approval:
+                            _task_for_approval.mark_running()
                         # ---- 审计：记录用户的决策与等待时长 ----
                         agent_audit.record_approval_decision(
                             session_id, user_id, _gid, _decisions,
@@ -2185,6 +1495,7 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                                     _results_by_id[_iid] = {
                                         "name": p["name"], "arguments": p["args"],
                                         "result": "已确认：将在本轮回复完成后执行（服务将重启，连接会短暂中断）",
+                                        "error": False,
                                         "tool_call_id": _iid,
                                     }
                                 else:
@@ -2193,34 +1504,45 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                                         "result": "Error: 用户未批准该操作（服务不会重启）", "error": True,
                                         "tool_call_id": _iid,
                                     }
-                                yield f"data: {json.dumps({'type': 'tool_call', 'name': p['name'], 'arguments': p['args']}, ensure_ascii=False)}\n\n"
+                                yield f"data: {json.dumps({'type': 'tool_call', 'name': p['name'], 'arguments': p['args'], 'id': p['tc'].get('id', ''), 'iteration': iteration + 1}, ensure_ascii=False)}\n\n"
                                 continue
                             if _dec == "approve":
                                 _results_by_id[_iid] = None  # 待执行
-                                yield f"data: {json.dumps({'type': 'tool_call', 'name': p['name'], 'arguments': p['args']}, ensure_ascii=False)}\n\n"
+                                yield f"data: {json.dumps({'type': 'tool_call', 'name': p['name'], 'arguments': p['args'], 'id': p['tc'].get('id', ''), 'iteration': iteration + 1}, ensure_ascii=False)}\n\n"
                             elif _dec == "skip":
                                 # 跳过：不执行该工具，返回中性提示，流程继续
                                 _results_by_id[_iid] = {
                                     "name": p["name"], "arguments": p["args"],
-                                    "result": "⏭️ 用户已跳过此操作（未执行）", "skipped": True,
+                                    "result": "⏭️ 用户已跳过此操作（未执行）",
+                                    "skipped": True, "error": False,
                                     "tool_call_id": _iid,
                                 }
-                                yield f"data: {json.dumps({'type': 'tool_call', 'name': p['name'], 'arguments': p['args']}, ensure_ascii=False)}\n\n"
+                                yield f"data: {json.dumps({'type': 'tool_call', 'name': p['name'], 'arguments': p['args'], 'id': p['tc'].get('id', ''), 'iteration': iteration + 1}, ensure_ascii=False)}\n\n"
                             else:
                                 _results_by_id[_iid] = {
                                     "name": p["name"], "arguments": p["args"],
                                     "result": "Error: 用户已拒绝执行该敏感操作", "error": True,
                                     "tool_call_id": _iid,
                                 }
-                                yield f"data: {json.dumps({'type': 'tool_call', 'name': p['name'], 'arguments': p['args']}, ensure_ascii=False)}\n\n"
+                                yield f"data: {json.dumps({'type': 'tool_call', 'name': p['name'], 'arguments': p['args'], 'id': p['tc'].get('id', ''), 'iteration': iteration + 1}, ensure_ascii=False)}\n\n"
 
                 # 3) 无需审批的工具：标记执行并发送 tool_call
                 for p in _safe:
                     _results_by_id[p["tc"].get("id", "")] = None
-                    yield f"data: {json.dumps({'type': 'tool_call', 'name': p['name'], 'arguments': p['args']}, ensure_ascii=False)}\n\n"
+                    yield f"data: {json.dumps({'type': 'tool_call', 'name': p['name'], 'arguments': p['args'], 'id': p['tc'].get('id', ''), 'iteration': iteration + 1}, ensure_ascii=False)}\n\n"
 
                 # 4) 汇总待执行列表，按 并行/串行 执行
-                _to_exec = [p for p in (_safe + _pending) if _results_by_id.get(p["tc"].get("id", "")) is None]
+                _to_exec = [p for p in (_safe + _pending)
+                            if _results_by_id.get(p["tc"].get("id", "")) is None]
+                _scope_blocked = [p for p in _to_exec
+                                  if not _tool_in_access_scope(p["name"], _access_mode, _is_admin)]
+                for p in _scope_blocked:
+                    _results_by_id[p["tc"].get("id", "")] = {
+                        "name": p["name"], "arguments": p["args"],
+                        "result": f"Error: 当前访问范围（{_access_mode}）不允许执行 {p['name']}",
+                        "error": True, "tool_call_id": p["tc"].get("id", ""),
+                    }
+                _to_exec = [p for p in _to_exec if p not in _scope_blocked]
                 if len(_to_exec) > 0:
                     if len(_to_exec) == 1:
                         # 拆成两步：在 f-string 的替换字段里再嵌一个用「同种引号」的
@@ -2246,6 +1568,7 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                             execute_gated, registry,
                             _resolve_tool_name(registry, p["name"], user_id), p["args"],
                             user_id=user_id, public_id=pub_id, usage_sink=_usage_sink,
+                            session_id=session_id,
                         )
                     except Exception as e:
                         result_str = f"工具执行错误: {str(e)}"
@@ -2258,7 +1581,7 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                     batch_results = [_results_by_id[tc.get("id", "")] for tc in tool_calls]
                 else:
                     _executor = ParallelToolExecutor()
-                    _exec_res = await _run_sync(_executor.execute_batch, [p["tc"] for p in _to_exec], registry, user_id=user_id, public_id=pub_id, usage_sink=_usage_sink)
+                    _exec_res = await _run_sync(_executor.execute_batch, [p["tc"] for p in _to_exec], registry, user_id=user_id, public_id=pub_id, usage_sink=_usage_sink, session_id=session_id)
                     _map = {r["tool_call_id"]: r for r in _exec_res}
                     for p in _to_exec:
                         _results_by_id[p["tc"].get("id", "")] = _map.get(p["tc"].get("id", ""), {
@@ -2270,13 +1593,15 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
 
                 for i, tool_call in enumerate(tool_calls):
                     r = batch_results[i]
-                    yield f"data: {json.dumps({'type': 'tool_result', 'name': r['name'], 'content': r['result']})}\n\n"
+                    yield f"data: {json.dumps({'type': 'tool_result', 'name': r['name'], 'content': r['result'], 'id': r.get('tool_call_id', ''), 'iteration': iteration + 1, 'skipped': bool(r.get('skipped')), 'error': bool(r.get('error'))}, ensure_ascii=False)}\n\n"
 
                     all_tool_calls.append({
+                        "iteration": iteration + 1,
                         "name": r["name"],
                         "arguments": r["arguments"],
                         "result": r["result"],
                         "error": r["error"],
+                        "skipped": bool(r.get("skipped")),
                     })
 
                     # ---- 审计：记录每次工具调用（名称/参数/结果摘要/成败）----
@@ -2316,7 +1641,7 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                 # === 迭代级防护：防止模型陷入“调用-失败/诊断-再调用”死循环 ===
                 # 三道防护（失败宽限 / 权限豁免+硬停 / 空转重复检测）统一在此判定
                 _stop_msg, _stop_answer = _eval_loop_guard(
-                    _loop_state, partial(_snapshot_output_files, pub_id),
+                    _loop_state, partial(_snapshot_output_files, pub_id, session_id),
                     _iter_failed, _iter_perm_denied, _iter_tool_names,
                     _iter_signatures, _iter_fail_signatures,
                     _iter_perm_signatures,
@@ -2331,10 +1656,18 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                         iteration=iteration,
                     )
                 if _stop_msg is not None:
-                    # 先推送本轮可能已产生的产出文件，保证用户可见
-                    _stop_files = _collect_new_output_files(pub_id, _output_baseline)
-                    if _stop_files:
-                        yield f"data: {json.dumps({'type': 'files_created', 'files': _stop_files}, ensure_ascii=False)}\n\n"
+                    # 先推送本轮可能已产生的产出文件/图片，保证用户可见
+                    _stop_all_files = _collect_new_output_files(
+                        pub_id, _output_baseline, session_id, baseline_state=_output_state)
+                    _stop_files, _stop_images = _split_output_images(_stop_all_files)
+                    try:
+                        from server.screenshot_service import auto_screenshot_apps
+                        _stop_images += await asyncio.to_thread(
+                            auto_screenshot_apps, _stop_files, _stop_images, pub_id, session_id)
+                    except Exception as _se:
+                        logger.warning(f"[SCREENSHOT] 中断时自动截图跳过: {_se}")
+                    if _stop_files or _stop_images:
+                        yield f"data: {json.dumps({'type': 'files_created', 'files': _stop_files, 'images': _stop_images}, ensure_ascii=False)}\n\n"
                     yield f"data: {json.dumps({'type': 'status', 'content': '检测到工具调用异常，提前结束'})}\n\n"
                     if all_tool_calls:
                         yield f"data: {json.dumps({'type': 'tool_summary', 'tools': all_tool_calls})}\n\n"
@@ -2347,6 +1680,7 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                             session_id, _saved_text, "",
                             search_info, all_thoughts, all_tool_calls, user_id,
                             files=_stop_files if _stop_files else None,
+                            images=_stop_images if _stop_images else None,
                         )
                         _done_sent = True
                     yield f"data: {json.dumps({'type': 'error', 'content': _stop_msg})}\n\n"
@@ -2378,7 +1712,7 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
     finally:
         if not _done_sent:
             # 异常/中断退出时仍推送本轮新增的产出文件，保证用户可见
-            _new_files = _collect_new_output_files(pub_id, _output_baseline)
+            _new_files = _collect_new_output_files(pub_id, _output_baseline, session_id, baseline_state=_output_state)
             if _new_files:
                 yield f"data: {json.dumps({'type': 'files_created', 'files': _new_files}, ensure_ascii=False)}\n\n"
             yield f"data: {json.dumps({'type': 'done'})}\n\n"
@@ -2388,31 +1722,35 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
         #    用户刷新后上下文只剩自己的提问，看不到"这一轮发生过什么"。
         # 现在改为：无论是否产出文本，都落一条**明确说明中断原因**的助手记录，
         # 并把本轮已执行的工具调用一并带上，便于回看。
-        if not _messages_saved and session_id and message:
+        if not _messages_saved and session_id and message and not hidden_user_message:
             try:
-                if session_id not in store:
-                    store[session_id] = {"title": "新对话", "created_at": time.time(), "messages": []}
-                store[session_id]["messages"].append({"role": "user", "content": message})
+                # 以库里的最新消息为基准：用户消息在流开始时已经落过库
+                # （_save_user_message_immediate）。旧实现无条件再 append 一次，
+                # 于是「服务重启/手动停止」后历史里会出现两条一样的提问
+                # （2026-12-08 现场：用户消息重复，模型以为用户问了两遍）。
+                _fb = _load_session_messages(session_id) or []
+                if not any(m.get("role") == "user" and m.get("content") == message for m in _fb):
+                    _fb.append({"role": "user", "content": message})
                 _used = [t.get("name") for t in (all_tool_calls or []) if t.get("name")]
                 if _assistant_content_produced:
                     _kept_fb = _answer_so_far.strip()
-                    store[session_id]["messages"].append({
+                    _fb.append({
                         "role": "assistant",
-                        "content": _kept_fb if _kept_fb else "(本轮已中断；模型已开始输出，但内容未能保存)",
+                        "content": _kept_fb if _kept_fb else "(本轮已中断，未形成最终回答；本轮工具记录已保留。回复「继续」可接着做。)",
                     })
                 else:
                     _detail = f"（已调用工具：{'、'.join(_used)}）" if _used else ""
-                    store[session_id]["messages"].append({
+                    _fb.append({
                         "role": "assistant",
-                        "content": f"(本轮执行中断，未产生回复{_detail})",
+                        "content": f"(本轮执行中断，未产生回复{_detail}。回复“继续”可接着做。)",
                     })
                 if all_tool_calls:
-                    store[session_id]["messages"].append({
+                    _fb.append({
                         "role": "assistant",
                         "content": "",
                         "tools": all_tool_calls,
                     })
-                _persist_messages(session_id, store[session_id]["messages"], None, user_id)
+                _persist_messages(session_id, _fb, None, user_id)
                 logger.warning(f"消息通过 fallback 保存 (session={session_id}, has_content={_assistant_content_produced}, tools={len(all_tool_calls or [])})")
             except Exception as e:
                 logger.error(f"Fallback 保存消息失败 (session={session_id}): {e}")
@@ -2429,7 +1767,8 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
 async def _run_chat_background(task: SessionTask, message: str, session_id: str,
                                 web_search: str, user_id: int, show_thought: bool,
                                 public_id: str = None, selected_skills: list = None,
-                                uploaded_files: list = None, selected_agents: list = None):
+                                uploaded_files: list = None, selected_agents: list = None,
+                                hidden_user_message: bool = False):
     """后台运行聊天任务：消费 _stream_chat 生成器，将事件放入 SessionTask 缓冲区。
 
     与客户端连接解耦 — 即使客户端断开，任务也继续运行直到完成。
@@ -2445,18 +1784,24 @@ async def _run_chat_background(task: SessionTask, message: str, session_id: str,
             selected_skills=selected_skills,
             uploaded_files=uploaded_files,
             selected_agents=selected_agents,
+            hidden_user_message=hidden_user_message,
         ):
             task.add_event(event)
     except asyncio.CancelledError:
-        # 用户主动停止任务
         approval_store.cancel_session(session_id)
-        logger.info(f"后台任务被用户取消 (session={session_id})")
+        if getattr(task, "_bg_task", None) is not None and getattr(task._bg_task, "stopped_by_user", False):
+            logger.info(f"后台任务被用户取消 (session={session_id})")
+        else:
+            # 服务关闭 / 外部取消：这类中断会同时带走所有运行中的任务，
+            # 日志里必须能直接看出来，不能和用户点停止混为一谈。
+            logger.warning(f"后台任务被服务关闭/外部取消 (session={session_id})")
         try:
             task.add_event(f"data: {json.dumps({'type': 'done'})}\n\n")
         except Exception:
             pass
         task.mark_failed("cancelled")
-        asyncio.get_running_loop().call_later(300, lambda: remove_running_task(session_id))
+        asyncio.get_running_loop().call_later(
+            300, lambda: remove_running_task(session_id, task))
     except Exception as e:
         logger.error(f"后台聊天任务异常 (session={session_id}): {e}", exc_info=True)
         try:
@@ -2467,24 +1812,39 @@ async def _run_chat_background(task: SessionTask, message: str, session_id: str,
         task.mark_failed(str(e))
     else:
         task.mark_completed()
-        # 任务完成后延迟清理（保留 5 分钟供前端查询状态）
-        asyncio.get_running_loop().call_later(300, lambda: remove_running_task(session_id))
+        # 任务完成后延迟清理（保留 5 分钟供前端查询状态）。
+        # 必须带上 task 做身份比对：否则清理旧任务时可能误删同会话的新任务
+        # （见 remove_running_task 的注释）。
+        asyncio.get_running_loop().call_later(
+            300, lambda: remove_running_task(session_id, task))
     finally:
         # 任务生命周期终结登记：跑了这里（完成/失败/取消）就不是「中断」。
         # 进程被杀的场景进不了 finally —— 那类留给启动对账标 interrupted。
         try:
-            from server.usage_store import finalize_pending
+            from server.stores.usage import finalize_pending
             finalize_pending(session_id)
         except Exception:
             pass
 
 
 async def _subscribe_to_task(task: SessionTask):
-    """订阅任务事件并转发给客户端 SSE"""
+    """订阅任务事件并转发给客户端 SSE。
+
+    模型长时间不吐 token 时（深度思考/上游慢），这里每 10 秒发一条 SSE
+    注释心跳：代理和浏览器不会把空闲连接判死，前端也不会看到「连接已断」。
+    """
     q = await task.subscribe()
+    started = asyncio.get_running_loop().time()
     try:
         while True:
-            event = await q.get()
+            try:
+                event = await asyncio.wait_for(q.get(), timeout=10)
+            except asyncio.TimeoutError:
+                # 用 data 事件而不是纯注释：前端能把「还在等模型」显示出来，
+                # 同时这条事件也维持了 SSE 连接。正文一开始输出就会被收起。
+                elapsed = int(asyncio.get_running_loop().time() - started)
+                yield (f"data: {json.dumps({'type': 'heartbeat', 'elapsed': elapsed, 'content': f'模型仍在响应…已等待 {elapsed}s'}, ensure_ascii=False)}\n\n")
+                continue
             if event is None:  # 流结束信号
                 break
             yield event
@@ -2499,10 +1859,47 @@ _SSE_HEADERS = {
 }
 
 
+@router.post("/human-resume/{session_id}")
+async def human_resume(session_id: str, request: Request):
+    """人类完成操作后，在同一会话里续跑一轮（不写入可见用户消息）。"""
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="未登录")
+    from server.database import get_session
+    s = get_session(session_id)
+    if not s or s.get("user_id") != user["db_id"]:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    existing = get_running_task(session_id)
+    _alive = bool(existing and (
+        existing.status in ("running", "waiting_approval")
+        or (existing._bg_task and not existing._bg_task.done())
+    ))
+    if _alive:
+        raise HTTPException(status_code=409, detail="该会话有正在执行的任务")
+    msgs = s.get("messages") or []
+    last = msgs[-1] if msgs else {}
+    if last.get("role") != "assistant" or not last.get("human_action"):
+        raise HTTPException(status_code=400, detail="没有待继续的 human handoff")
+    message = "我已完成上述操作，请基于当前结果继续。"
+    task = SessionTask(session_id, message, user["db_id"])
+    task.hidden_user_message = True
+    try:
+        set_running_task(session_id, task)
+    except RuntimeError:
+        raise HTTPException(status_code=409, detail="该会话有正在执行的任务")
+    task._bg_task = asyncio.create_task(
+        _run_chat_background(task, message, session_id, "off", user["db_id"], False,
+                             public_id=user["public_id"],
+                             hidden_user_message=True)
+    )
+    return {"started": True, "session_id": session_id}
+
+
 @router.post("/stream")
 async def chat_stream(body: ChatRequest, request: Request):
-    if not body.message.strip():
-        raise HTTPException(status_code=400, detail="消息不能为空")
+    # 附件本身就是一轮输入：允许只发截图/文档，不强制补文字。
+    if not body.message.strip() and not (body.uploaded_files or []):
+        raise HTTPException(status_code=400, detail="消息和附件不能同时为空")
 
     # 消息长度限制
     if len(body.message) > MAX_MESSAGE_LENGTH:
@@ -2521,12 +1918,19 @@ async def chat_stream(body: ChatRequest, request: Request):
 
     # 检查该会话是否已有正在运行的任务
     existing = get_running_task(body.session_id)
-    if existing and existing.status == "running":
-        raise HTTPException(status_code=409, detail="该会话有正在执行的任务，请等待完成")
+    _alive = bool(existing and (
+        existing.status in ("running", "waiting_approval")
+        or (existing._bg_task and not existing._bg_task.done())
+    ))
+    if _alive:
+        raise HTTPException(status_code=409, detail="该会话有待审批/执行中的任务，请先处理")
 
     # 创建后台任务
     task = SessionTask(body.session_id, body.message, user["db_id"])
-    set_running_task(body.session_id, task)
+    try:
+        set_running_task(body.session_id, task)
+    except RuntimeError:
+        raise HTTPException(status_code=409, detail="该会话有正在执行的任务，请等待完成")
 
     # 【任务生命周期登记】注意：不在这里登记，改在 _stream_chat 真正要调模型之前
     # （见下方 mark_pending 调用处的注释）—— 否则 /help、/reset 这类不调模型的
@@ -2622,22 +2026,34 @@ async def subscribe_to_stream(session_id: str, request: Request):
 
 @router.post("/stop/{session_id}")
 async def stop_task(session_id: str, request: Request):
-    """停止正在运行的后台任务"""
+    """停止正在运行的后台任务（含「正在等你审批」的状态）。"""
     user = get_current_user(request)
     task = get_running_task(session_id)
     if not task:
         raise HTTPException(status_code=404, detail="没有正在运行的任务")
     if task.user_id != user["db_id"]:
         raise HTTPException(status_code=403, detail="无权操作")
-    if task.status != "running":
-        raise HTTPException(status_code=400, detail="任务已结束")
 
-    # 取消后台 asyncio.Task
-    if task._bg_task and not task._bg_task.done():
-        task._bg_task.cancel()
+    # ⚠️ 判据以后台 asyncio.Task 是否还活着为准，**不要看 task.status**。
+    # 旧实现写的是 `if task.status != "running": 400 任务已结束`，而等审批时
+    # status 是 waiting_approval —— 恰恰是最需要停的场景被挡成 400。前端
+    # 的 stopGeneration 又不检查 res.ok，于是「点了停止，界面转一下又恢复，
+    # 后台任务继续跑」，日志里连一条取消记录都没有（2026-12-03 用户反馈）。
+    if not task.can_stop():
+        # 任务已经结束：清掉可能残留的待审批记录，避免刷新后又弹出来
         approval_store.cancel_session(session_id)
-        logger.info(f"已取消 session {session_id} 的后台任务")
+        return {"success": True, "message": "任务已结束"}
 
+    bg = task._bg_task
+    if bg is not None and not bg.done():
+        # 区分「用户按了停止」和「服务关闭把任务一起取消」：两者都会走
+        # CancelledError，但日志与状态不能都写成「用户取消」（2026-12-08
+        # 服务重启期间的用户任务被记成「用户取消」，排查时差点找错方向）。
+        bg.stopped_by_user = True
+        bg.cancel()
+    # 等待审批中的任务被取消后，卡片不能继续可点：一并标记为该会话作废
+    approval_store.cancel_session(session_id)
+    logger.info(f"已取消 session {session_id} 的后台任务（status={task.status}）")
     return {"success": True, "message": "任务已停止"}
 
 

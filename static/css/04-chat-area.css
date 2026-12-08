@@ -44,7 +44,19 @@
   top: 50%;
   transform: translateY(-50%);
   align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background var(--transition), color var(--transition);
 }
+.header-brand:hover { background: var(--bg-hover); color: var(--accent); }
+.header-brand:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .header-brand svg { display: block; }
 
 /* 侧栏收起后的浮出胶囊：三个入口（展开 / 搜索 / 新建）收在一枚细边框里，
@@ -492,6 +504,7 @@
 
 /* 输入区：文字框与工具条共用一层白底，附件/发送都在底部这一排 */
 .chat-composer {
+  position: relative;
   background: #FFFFFF;
   /* 26px：比原先 22px 更接近"整块容器"而不是"一条输入框"。
      圆角太小会把下面的按钮排挤成另一层，看起来像两张卡叠着 */
@@ -764,14 +777,14 @@
   stroke: var(--accent);
 }
 
-/* 权限按钮激活态 = 完全访问（提权，用红色区分） */
+/* 权限按钮激活态：只表示「已选中」，不再用红色恐吓；红色只留给真正的危险操作。 */
 .btn-perm.active {
-  background: rgba(239, 83, 80, 0.14);
-  color: var(--danger);
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
 }
 
 .btn-perm.active svg {
-  stroke: var(--danger);
+  stroke: currentColor;
 }
 
 .btn-web-search.auto {
@@ -783,9 +796,96 @@
   stroke: #059669;
 }
 
-/* 权限按钮图标切换（请求批准=盾牌 / 完全访问=开锁） */
-.btn-perm[data-mode="request"] .perm-icon-full { display: none; }
-.btn-perm[data-mode="full"] .perm-icon-request { display: none; }
+/* 权限按钮图标切换：仅可查看=盾牌勾 / 工作区=盾牌清单 / 完全权限=盾牌感叹号 */
+.btn-perm .perm-icon { display: none; }
+.btn-perm[data-mode="read"] .perm-icon-read,
+.btn-perm[data-mode="workspace"] .perm-icon-workspace,
+.btn-perm[data-mode="full"] .perm-icon-full { display: block; }
+
+/* 上拉提示：用小字号 inline 三角，不参与按钮高度（伪元素会多撑 5px） */
+.chip-caret {
+  display: inline-block;
+  width: 0;
+  height: 0;
+  border-left: 3.5px solid transparent;
+  border-right: 3.5px solid transparent;
+  border-bottom: 5px solid currentColor;
+  opacity: 0.5;
+  margin-left: 2px;
+  vertical-align: middle;
+  transition: transform var(--transition);
+}
+.chip-menu-open .chip-caret { transform: rotate(180deg); }
+
+/* 上拉选择菜单：锚在工具栏上，向上弹出；宽度按内容，窄屏自动夹在视口内 */
+.chip-menu {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;                      /* JS 按触发器左缘改写 */
+  z-index: 190;                 /* < 模态框 200，> 输入卡 */
+  width: 250px;
+  max-width: calc(100vw - 32px);
+  padding: 6px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.13), 0 0 0 1px rgba(16, 24, 40, 0.05);
+}
+.dark .chip-menu { background: #24242b; }
+
+.chip-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--transition);
+}
+.chip-menu-item:hover { background: var(--bg-hover); }
+.chip-menu-item.active { background: var(--bg-tertiary); }
+.chip-menu-item:disabled { opacity: 0.5; cursor: default; }
+
+.chip-menu-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+}
+.chip-menu-item.active .chip-menu-icon { color: var(--text-primary); }
+.chip-menu-svg { width: 16px; height: 16px; display: block; }
+
+.chip-menu-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.chip-menu-text b {
+  font-size: var(--fs-base);
+  font-weight: 500;
+  line-height: 1.3;
+}
+.chip-menu-text small {
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  line-height: 1.35;
+  white-space: normal;
+}
+.chip-menu-check {
+  margin-left: auto;
+  flex: 0 0 auto;
+  color: var(--accent);
+  font-weight: 700;
+}
 
 /* 权限确认弹窗：会话侧小窗，收窄到 440（内容就是一段确认文字+列表，宽了反而空） */
 .perm-confirm-modal { max-width: 440px; }
@@ -972,4 +1072,55 @@
   .file-chips .file-chip,
   .file-chips .pick-chip { padding-top: 3px; padding-bottom: 3px; }
   #chat-input { min-height: calc(48px - var(--chip-slot, 0px)); }
+}
+
+/* 聊天区被右侧面板压窄时的工具栏兜底：
+   按钮文字先省略，再窄才换行；避免模型名、审批标签与联网搜索互相覆盖。
+   chat-input-container 的宽度跟随聊天区，不能用视口 media query。 */
+.chat-input-container { container-type: inline-size; }
+.chat-input-toolbar { min-width: 0; }
+.btn-web-search span,
+#perm-label,
+#model-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container (max-width: 620px) {
+  .chat-input-toolbar { gap: 6px; }
+  .btn-web-search,
+  .btn-perm { padding: 7px 10px; max-width: 130px; }
+  .btn-model { max-width: 170px; }
+}
+
+@container (max-width: 520px) {
+  .chat-input-toolbar { flex-wrap: wrap; row-gap: 6px; }
+  .chat-input-toolbar .btn-model { margin-left: 0; }
+  .chat-input-toolbar .btn-send { margin-left: auto; }
+  .agent-chips { flex: 1 1 100%; max-width: none; order: 5; }
+}
+
+/* 访问范围三选一：只读 / 工作区内修改 / 完全权限 */
+.perm-mode-list { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; }
+.perm-mode-item {
+  display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px;
+  border: 1px solid var(--line-soft); border-radius: 10px; cursor: pointer;
+  background: var(--bg-secondary); text-align: left;
+}
+.perm-mode-item:hover { border-color: var(--line-strong); }
+.perm-mode-item input { margin-top: 3px; accent-color: var(--accent); }
+.perm-mode-item b { display: block; font-size: var(--fs-base); color: var(--text-primary); }
+.perm-mode-item small { display: block; margin-top: 2px; color: var(--text-muted); font-size: var(--fs-xs); line-height: 1.45; }
+.perm-mode-item:has(input:checked) { border-color: var(--accent); background: rgba(59, 130, 246, 0.06); }
+.perm-mode-admin.hidden { display: none; }
+
+/* 矮窗口 + 长标签：工具栏必须守住一行，否则换行会把输入卡顶高、压住欢迎页。
+   这条放在容器查询之后，才能盖住 @container(max-width:520px) 的 flex-wrap:wrap。 */
+@media (max-height: 560px) {
+  .chat-input-toolbar { flex-wrap: nowrap; }
+  .btn-web-search,
+  .btn-perm,
+  .btn-model { flex-shrink: 1; min-width: 0; }
 }

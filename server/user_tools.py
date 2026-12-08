@@ -57,6 +57,10 @@ def _fingerprint(skill, script) -> str:
         "http": getattr(script, "http_config", None),
         "deps": getattr(script, "dependencies", None),
         "fmt": getattr(script, "response_formatter", None),
+        # 能力清单/版本变化会改变沙箱 profile，必须重新注册闭包。
+        "manifest": getattr(skill, "manifest", None) or {},
+        "version": getattr(skill, "version", 1),
+        "code_hash": getattr(skill, "code_hash", ""),
     }
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
@@ -120,9 +124,49 @@ def _wrap_owner(owner_id, inner):
                 f"拒绝跨用户调用用户技能工具: owner={owner_id} caller={caller}"
             )
             return "Error: 无权调用该工具（它属于其他用户的技能）"
-        return inner(**kwargs)
+        # 归属校验通过后必须把真实用户 ID 交回执行器：
+        # create_local_executor 用它选择用户沙箱、文件隔离目录和密钥。
+        return inner(_user_id=owner_id, **kwargs)
 
     return _call
+
+
+def _user_secret_provider(user_id: int, allowed=None) -> dict:
+    """用户技能运行时可读取的个人密钥；只在沙箱内通过函数取，不写命令行/日志。
+
+    allowed 非空时只注入 manifest 声明的名字，避免“一个技能拿到用户全部密钥”。
+    """
+    try:
+        from agent import user_secrets
+        _allow = None if allowed is None else set(allowed or [])
+        names = [m.get("key_name") for m in user_secrets.list_user_secret_meta(user_id)
+                 if m.get("key_name") and m.get("status") != "pending"
+                 and (_allow is None or m.get("key_name") in _allow)]
+        return {n: user_secrets.get_user_secret(user_id, n, "") for n in names}
+    except Exception as e:
+        logger.warning(f"读取用户技能密钥失败（按空处理）: {e}")
+        return {}
+
+
+def _execution_profile(user_id: int, manifest: dict) -> dict:
+    """复制能力清单；Docker 运行时额外挂上 Skill 级出口代理 URL。"""
+    import copy as _copy
+    profile = _copy.deepcopy(manifest or {})
+    try:
+        caps = profile.get("capabilities") or {}
+        domains = ((caps.get("network") or {}).get("domains") or [])
+        _runtime = str((profile.get("runtime") or "")).lower()
+        if domains and ((os.environ.get("SKILL_SANDBOX") or "").lower() in ("docker", "require")
+                        or _runtime == "docker"):
+            from server.database import get_user_by_id
+            from server.net.egress_proxy import get_proxy_url
+            u = get_user_by_id(user_id) or {}
+            public_id = u.get("public_id") or ""
+            if public_id:
+                profile["_proxy_url"] = get_proxy_url("strict", public_id, domains)
+    except Exception as e:
+        logger.warning(f"构建 Skill 出口代理失败（按无代理处理）: {e}")
+    return profile
 
 
 def ensure_user_tools(registry, skill_registry, user_id, disabled_names=None,
@@ -170,6 +214,12 @@ def ensure_user_tools(registry, skill_registry, user_id, disabled_names=None,
         # 只管用户技能；系统技能的脚本启动时已注册
         if getattr(skill, "is_system", True):
             continue
+        skill_manifest = getattr(skill, "manifest", None) or {}
+        skill_version = int(getattr(skill, "version", 1) or 1)
+        skill_hash = str(getattr(skill, "code_hash", "") or "")
+        _declared_secrets = ((skill_manifest.get("capabilities") or {}).get("secrets") or [])
+        _declared_domains = (((skill_manifest.get("capabilities") or {}).get("network") or {}).get("domains") or [])
+        _profile = _execution_profile(user_id, skill_manifest)
         for script in getattr(skill, "scripts", []) or []:
             key = tool_name_for(user_id, script.name)
             names.add(key)
@@ -182,13 +232,29 @@ def ensure_user_tools(registry, skill_registry, user_id, disabled_names=None,
                     # 已在进行中的这一轮抓到，模型会看到两份不同的参数定义。
                     registry.unregister_tool(key)
                     logger.info(f"用户技能工具定义变化，重新注册: {key}")
-                inner = executor_factory(
-                    script.name, script.description, script.execution_mode,
-                    script.source, script.http_config, llm_client,
-                    script.dependencies, script.response_formatter,
+                _factory_kwargs = dict(
                     sandbox_pool=sandbox_pool,
-                    allow_network=False,   # 用户代码不给联网，需要就配白名单
+                    allow_network=bool(_declared_domains),
                 )
+                _secret_provider = (lambda uid, _n=_declared_secrets:
+                                    _user_secret_provider(uid, _n))
+                try:
+                    inner = executor_factory(
+                        script.name, script.description, script.execution_mode,
+                        script.source, script.http_config, llm_client,
+                        script.dependencies, script.response_formatter,
+                        secret_provider=_secret_provider,
+                        execution_profile=_profile,
+                        **_factory_kwargs,
+                    )
+                except TypeError:
+                    # 兼容测试/旧注入器：没有扩展参数时退回原签名。
+                    inner = executor_factory(
+                        script.name, script.description, script.execution_mode,
+                        script.source, script.http_config, llm_client,
+                        script.dependencies, script.response_formatter,
+                        **_factory_kwargs,
+                    )
                 risk, need_approval, risk_desc = classify_risk(script)
                 registry.register_tool(
                     name=key,
@@ -198,6 +264,10 @@ def ensure_user_tools(registry, skill_registry, user_id, disabled_names=None,
                     risk_level=risk,
                     risk_description=risk_desc,
                     require_approval=need_approval,
+                    skill_name=skill.name,
+                    skill_version=skill_version,
+                    skill_code_hash=skill_hash,
+                    skill_manifest=skill_manifest,
                 )
                 _fingerprints[key] = fp
                 logger.info(

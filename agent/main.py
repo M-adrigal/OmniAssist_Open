@@ -51,7 +51,8 @@ def create_simulated_executor(tool_name: str, execution_prompt: str,
 
 
 def create_local_executor(tool_name: str, execution_code: str,
-                          dependencies: list = None, sandbox_pool=None, allow_network: bool = False):
+                          dependencies: list = None, sandbox_pool=None, allow_network: bool = False,
+                          secret_provider=None, execution_profile: dict = None):
     """创建本地执行器
 
     Args:
@@ -81,12 +82,18 @@ def create_local_executor(tool_name: str, execution_code: str,
         user_id = kwargs.pop("_user_id", 0)
         # 提取 public_id 并移除，避免传入脚本 execute() 参数（沙箱内部用其做文件隔离）
         public_id = kwargs.pop("_public_id", None)
+        # session_id 同理：决定产出文件写进哪个会话抽屉
+        session_id = kwargs.pop("_session_id", None)
         sandbox = sandbox_pool.get(user_id)
 
         try:
-            return sandbox.execute(execution_code, kwargs, timeout=60,
+            _secrets = secret_provider(user_id) if secret_provider else None
+            _limits = (execution_profile or {}).get("limits") or {}
+            _timeout = int(_limits.get("timeout_seconds") or 60)
+            return sandbox.execute(execution_code, kwargs, timeout=_timeout,
                                    user_id=user_id, public_id=public_id, tool_name=tool_name,
-                                   allow_network=allow_network)
+                                   allow_network=allow_network, session_id=session_id,
+                                   user_secrets=_secrets, execution_profile=execution_profile)
         except Exception as e:
             return f"[工具执行异常] {type(e).__name__}: {str(e)}"
 
@@ -196,7 +203,8 @@ def _create_executor(tool_name: str, execution_prompt: str,
                      http_config: dict, llm_client: LLMClient,
                      dependencies: list = None,
                      response_formatter: str = None,
-                     sandbox_pool=None, allow_network: bool = False):
+                     sandbox_pool=None, allow_network: bool = False,
+                     secret_provider=None, execution_profile: dict = None):
     """根据 execution_mode 创建对应的执行器
 
     Args:
@@ -215,7 +223,9 @@ def _create_executor(tool_name: str, execution_prompt: str,
     """
     if execution_mode == "local_execution":
         return create_local_executor(tool_name, execution_code, dependencies, sandbox_pool=sandbox_pool,
-                                     allow_network=allow_network)
+                                     allow_network=allow_network,
+                                     secret_provider=secret_provider,
+                                     execution_profile=execution_profile)
     if execution_mode == "http_request":
         return create_http_executor(tool_name, http_config, execution_prompt, llm_client,
                                     response_formatter=response_formatter)

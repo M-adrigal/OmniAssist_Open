@@ -18,12 +18,28 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from server.routes.auth import require_login, require_permission, get_current_user
-from server import model_store as ms
+from server.stores import model as ms
 
 router = APIRouter(prefix="/api/config", tags=["model-config"])
 
 MAX_MODEL_ID_LEN = 200
 MAX_NAME_LEN = 60
+
+
+def _refresh_global_llm_quietly():
+    """平台默认模型变动后热更新全局客户端。
+
+    不刷新的话：设置里换了默认模型，对话因为每轮现读库会立刻生效，
+    但标题生成、上下文压缩、记忆整理和子 Agent 用的还是旧客户端 ——
+    表现就是「配置改了要重启服务才完整生效」（2026-12-03 用户反馈）。
+    """
+    try:
+        from server.main import refresh_global_llm
+        refresh_global_llm()
+    except Exception as e:
+        # 热更新失败不能连带保存失败：配置已落库，下次启动自然生效
+        from agent.logger import get_logger
+        get_logger("models").debug(f"全局模型热更新失败（配置已保存）: {e}")
 
 
 # ===== 请求体 =====
@@ -213,6 +229,7 @@ def _current_summary(user: dict, session_id: Optional[str] = None) -> dict:
         "display_name": cfg.get("display_name") or cfg.get("model_id") or "",
         "model_id": cfg.get("model_id", ""),
         "provider_name": cfg.get("provider_name", ""),
+        "base_url": cfg.get("base_url", ""),
         "owner": cfg.get("entry_owner", ""),
         "context_limit": cfg.get("context_limit", ""),
         "resolved_from": cfg.get("resolved_from", ""),
@@ -575,6 +592,7 @@ def admin_create_pool_entry(body: PoolEntryCreate, request: Request):
         )
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err))
+    _refresh_global_llm_quietly()
     return _public_entry(e)
 
 
@@ -599,6 +617,8 @@ def admin_update_pool_entry(entry_id: int, body: PoolEntryUpdate, request: Reque
         raise HTTPException(status_code=400, detail=str(err))
     if not updated:
         raise HTTPException(status_code=404, detail="模型不存在")
+    # is_default / enabled 都可能变，默认模型换了就得换客户端
+    _refresh_global_llm_quietly()
     return _public_entry(updated)
 
 
@@ -610,6 +630,8 @@ def admin_delete_pool_entry(entry_id: int, request: Request):
         raise HTTPException(status_code=404, detail="模型不存在或不属于平台")
     if not ms.delete_entry(entry_id):
         raise HTTPException(status_code=500, detail="删除失败")
+    # 删掉的可能就是当前默认模型：全局客户端要回落到新的默认
+    _refresh_global_llm_quietly()
     return {"success": True}
 
 
@@ -662,7 +684,11 @@ def test_model(body: TestRequest, request: Request):
     started = _time.time()
     try:
         from agent.llm import make_openai_client
-        client = make_openai_client(api_key, base_url or "", timeout=20.0, max_retries=0)
+        import uuid as _uuid
+        client = make_openai_client(
+            api_key, base_url or "", timeout=20.0, max_retries=0,
+            session_id="test-" + _uuid.uuid4().hex,
+        )
         resp = client.chat.completions.create(
             model=model_id,
             messages=[{"role": "user", "content": "hi"}],

@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from agent.logger import get_logger
-from server import avatar_store
+from server.stores import avatar as avatar_store
 from server.avatar_spec import design_prompt, extract_json, validate_definition
 from server.routes.auth import require_login
 
@@ -124,7 +124,7 @@ def generate_avatar(body: AvatarGenerateBody, request: Request):
 
     # 用量埋点：不传 source 的话这条记录会混进 chat 的账里
     try:
-        from server.usage_store import make_sink as _make_sink
+        from server.stores.usage import make_sink as _make_sink
         import uuid as _uuid
         llm.usage_sink = _make_sink(
             user_id=user["db_id"], session_id=None, run_id=_uuid.uuid4().hex[:12],

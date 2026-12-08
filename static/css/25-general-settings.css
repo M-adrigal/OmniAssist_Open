@@ -1,0 +1,76 @@
+/* 25-general-settings.css
+ * 设置 → 通用设置：权限 / 外观 / 字号 / 语言。
+ * 外观从右上角搬进来；右上角只保留「工作区侧栏」开关。
+ */
+
+#theme-toggle { display: none !important; }
+
+/* 会话正文字号：只影响消息内容，不动侧栏/设置/弹窗 */
+.answer-area,
+.message.user .message-body {
+  font-size: var(--session-font-size, var(--fs-base));
+}
+
+.gs-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 4px 2px 20px;
+}
+.gs-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 18px 4px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.gs-row:last-child { border-bottom: none; }
+.gs-label { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.gs-label b { font-size: var(--fs-lg); font-weight: 600; color: var(--text-primary); }
+.gs-label span { font-size: var(--fs-sm); color: var(--text-muted); }
+
+.gs-select {
+  min-width: 150px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: var(--fs-base);
+  cursor: pointer;
+}
+
+.gs-theme {
+  display: flex;
+  gap: 8px;
+}
+.gs-theme button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 104px;
+  height: 64px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  transition: border-color var(--transition), color var(--transition), background var(--transition);
+}
+.gs-theme button span { font-size: 18px; line-height: 1; }
+.gs-theme button:hover { border-color: var(--accent); color: var(--text-primary); }
+.gs-theme button.active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-primary));
+}
+
+@media (max-width: 720px) {
+  .gs-row { flex-direction: column; align-items: flex-start; gap: 10px; }
+  .gs-theme { flex-wrap: wrap; }
+}

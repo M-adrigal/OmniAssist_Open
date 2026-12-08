@@ -10,12 +10,15 @@ async function subscribeToTask(sessionId) {
   const taskInfo = state.taskStatuses[sessionId];
   if (!taskInfo) return;
 
-  // 添加用户消息到 DOM
+  // 添加用户消息到 DOM。刷新重连时历史里已经有这条用户消息，不能再补一条。
   const sc = state.sessionContainers[sessionId];
   if (sc) {
     const welcome = sc.element.querySelector('.welcome-message');
     if (welcome) welcome.remove();
-    appendMessage('user', taskInfo.user_message, null, sc.element);
+    const _msg = String(taskInfo.user_message || '').slice(0, 100);
+    const _already = Array.from(sc.element.querySelectorAll('.message.user'))
+      .some(el => String(el.dataset.rawMessage || '').slice(0, 100) === _msg);
+    if (!taskInfo.hidden && !_already) appendMessage('user', taskInfo.user_message, null, sc.element);
   }
 
   // 创建助手容器（确保 currentSessionId 正确）
@@ -27,6 +30,7 @@ async function subscribeToTask(sessionId) {
   // 不设置 state.isStreaming — 允许用户在其他 session 发送消息
   // 仅标记当前正在订阅任务
   state.subscribingSessionId = sessionId;
+  if (typeof previewDockSetStreaming === 'function') previewDockSetStreaming(true);
   if (state.currentSessionId === sessionId) {
     $('#btn-send').classList.add('streaming');
     $('#btn-send').title = '\u4efb\u52a1\u6267\u884c\u4e2d';
@@ -62,6 +66,7 @@ async function subscribeToTask(sessionId) {
     stream.answerEl.classList.remove('streaming-cursor');
   } finally {
     state.subscribingSessionId = null;
+    if (typeof previewDockSetStreaming === 'function') previewDockSetStreaming(false);
     if (state.currentSessionId === sessionId) {
       $('#btn-send').classList.remove('streaming');
       $('#btn-send').title = '\u53d1\u9001';
@@ -69,10 +74,26 @@ async function subscribeToTask(sessionId) {
   }
 }
 
+// 发送锁：新建会话、append 气泡、真正进入流式之前有 await，双击/回车+点击
+// 会在 state.isStreaming 还没置位时各进来一次，造成同一条消息发两遍。
+let _sendLock = false;
+
 async function sendMessage() {
+  if (_sendLock) return;
+  _sendLock = true;
+  try {
+    await _sendMessageInner();
+  } finally {
+    _sendLock = false;
+  }
+}
+
+async function _sendMessageInner() {
   const input = $('#chat-input');
   const message = input.value.trim();
-  if (!message) return;
+  // 允许「只发附件」：截图/文档本身就是一轮消息，不强制用户再敲文字。
+  const _pendingAttachments = [...(state.attachedFiles || [])].filter(f => f && f.filename);
+  if (!message && _pendingAttachments.length === 0) return;
   // 发新消息就停朗读：否则上一条回答还在念，和新的流式输出抢注意力
   ttsStop();
   // 只阻止在当前正在流式输出的 session 发送消息（允许在其他 session 发送）
@@ -101,15 +122,21 @@ async function sendMessage() {
   // 侧栏随后由 _scheduleTitleRefresh 刷新过来。
   if (!state.currentSessionId) {
     try {
-      const s = await API.post('/api/sessions', { title: _titleFromMessage(message) });
+      const _attachTitle = _pendingAttachments.some(f => f.type === 'image') ? '图片对话' : '文件对话';
+      const s = await API.post('/api/sessions', { title: message ? _titleFromMessage(message) : _attachTitle, workspace_id: state.draftWorkspaceId || null });
+      if (s.workspace_id) state.currentWorkspaceId = s.workspace_id;
       // 必须在 appendMessage 之前：把草稿容器直接改挂到新 id，别新建第二个容器
       _adoptDraftContainer(s.id);
       state.currentSessionId = s.id;
+      if (typeof applyDefaultPermissionForSession === 'function') {
+        await applyDefaultPermissionForSession(s.id);
+      }
       refreshChatModelBadge();
       // 草稿落库了：从这一刻起底部才显示 token 统计（新建会话时是空的）
       tokenUsageRefresh(false);
       _saveCurrentSessionId();
       await loadSessions();
+      if (typeof loadWorkspaces === 'function') await loadWorkspaces();
       updateChatTitle();
       refreshTrustState();
     } catch (e) {
@@ -130,7 +157,7 @@ async function sendMessage() {
   // 之前两处各取一次 state.attachedFiles，一旦其中一处多/少了项，就会出现
   // 「气泡上有两个图片、请求里一个都没有」这种情况（用户 2026-10-24 反馈）。
   // 过滤掉没有文件名的项：这类项既画不出 chip，也给不出请求体，留着只会制造错觉。
-  const currentAttachments = [...(state.attachedFiles || [])].filter(f => f && f.filename);
+  const currentAttachments = _pendingAttachments;
   const _isCommand = /^\/(reset|help)\b/i.test((message || '').trim());
 
   if (_isCommand) {
@@ -172,6 +199,7 @@ async function _runChatTurn(message, attachments = []) {
   _sessionFiles = new Map();  // 新一轮对话，清空会话文件映射
   state.isStreaming = true;
   state.streamingSessionId = state.currentSessionId;
+  if (typeof previewDockSetStreaming === 'function') previewDockSetStreaming(true);
   $('#btn-send').classList.add('streaming');
   $('#btn-send').title = '停止生成';
   // 标题栏下的悬浮头像：一开跑就浮出来，之后的姿态由 SSE 事件接管
@@ -181,6 +209,7 @@ async function _runChatTurn(message, attachments = []) {
 
   abortController = new AbortController();
   const streamSessionId = state.currentSessionId;
+  if (state.pendingFinalSync) state.pendingFinalSync.delete(streamSessionId);
 
   // 乐观标记为运行中：立刻切走时也能看到转圈，不用等轮询
   state.taskStatuses[streamSessionId] = {
@@ -224,7 +253,11 @@ async function _runChatTurn(message, attachments = []) {
       throw new Error(err.detail || res.statusText);
     }
 
-    await readSSEStream(res, stream);
+    const _streamResult = await readSSEStream(res, stream);
+    // 没收到 done 就 EOF：任务可能还在后台跑，先登记；由轮询/完成兜底同步历史。
+    if (_streamResult === null && state.pendingFinalSync) {
+      state.pendingFinalSync.add(streamSessionId);
+    }
 
     // 操作行等流结束才补：内容还在长的时候挂上去，会被每一帧顶一次位置
     if (stream.answerContent) {
@@ -267,6 +300,8 @@ async function _runChatTurn(message, attachments = []) {
     stream.answerEl.classList.remove('streaming-cursor');
     showToast('\u53d1\u9001\u5931\u8d25: ' + e.message, 'error');
   } finally {
+    // 本轮若改了技能/MCP，已打开的面板就地刷新（不用 F5）
+    try { refreshPanelsAfterTurn(stream); } catch (e) { /* 刷新失败不影响收尾 */ }
     botAvatarFloatSettle(_turnEnd);
     // 本轮已把上下文快照写进后端，刷新底部状态栏；只刷当前会话，后台任务不抢显示
     if (state.currentSessionId === streamSessionId) {
@@ -276,9 +311,51 @@ async function _runChatTurn(message, attachments = []) {
     }
     state.isStreaming = false;
     state.streamingSessionId = null;
+    if (typeof previewDockSetStreaming === 'function') previewDockSetStreaming(false);
     $('#btn-send').classList.remove('streaming');
     $('#btn-send').title = '\u53d1\u9001';
     abortController = null;
+  }
+}
+
+// ===== 本轮改过配置类数据后，把已打开的面板就地刷新 =====
+// 模型/技能/MCP 的增删改是 Agent 在对话里做的（create_user_skill、mcp_add…），
+// 面板数据是打开时拉的快照，不刷新的话用户得按 F5 才看得到变化 ——
+// 2026-12-03 反馈里的「新增/删除后要刷新页面」。这里在每轮结束时按本轮
+// 实际调用过的工具决定要不要重拉，代价只有真的是这类操作时才发请求。
+const _SKILL_PANEL_TOOLS = new Set([
+  'create_user_skill', 'update_user_skill', 'delete_user_skill',
+  'restore_user_skill', 'install_skill_template', 'sync_skills_to_db',
+  'cleanup_trashed_skills',
+]);
+
+function refreshPanelsAfterTurn(stream) {
+  const names = new Set(((stream && stream.tools) || [])
+    .map(t => String((t && t.name) || '')).filter(Boolean));
+  if (!names.size) return;
+
+  const skillTouched = Array.from(names).some(n => _SKILL_PANEL_TOOLS.has(n));
+  if (skillTouched) {
+    const modal = $('#modal-skills');
+    if (modal && !modal.classList.contains('hidden') && typeof loadSkills === 'function') {
+      loadSkills();
+    }
+    if (_skillPanelOpen && typeof loadSkillPanel === 'function') loadSkillPanel();
+    // 删掉的技能不能继续挂在「本轮选用」上，否则下一句会带一个不存在的名字
+    if (Array.isArray(state.selectedSkills) && state.selectedSkills.length) {
+      const alive = new Set([
+        ...(_skillPanelData.user || []), ...(_skillPanelData.system || []),
+      ].map(s => s.name || s.skill_name));
+      const before = state.selectedSkills.length;
+      state.selectedSkills = state.selectedSkills.filter(n => alive.has(n));
+      if (state.selectedSkills.length !== before && typeof renderFileChips === 'function') {
+        renderFileChips();
+      }
+    }
+  }
+
+  if (names.has('mcp_add') && typeof mcpLoad === 'function') {
+    mcpLoad();
   }
 }
 
@@ -341,10 +418,26 @@ async function stopGeneration() {
   }
   // 2. 通知后端取消后台任务
   if (sessionId) {
+    // 以前这里不看 res.ok：后端因为「等审批中不算 running」返回 400 时，
+    // 前端照样把本地状态改成 failed、转圈消失，下一轮轮询又变回 running ——
+    // 用户看到的现象就是「点了停止没用，任务还在跑」，而且没有任何提示。
+    let _stopOk = true;
     try {
-      await fetch(`/api/chat/stop/${sessionId}`, { method: 'POST' });
+      const res = await fetch(`/api/chat/stop/${sessionId}`, { method: 'POST' });
+      // 404 = 后端已经没有这个任务了，等价于「已停止」
+      if (!res.ok && res.status !== 404) {
+        _stopOk = false;
+        const err = await res.json().catch(() => ({}));
+        showToast('停止失败：' + (err.detail || ('HTTP ' + res.status)), 'error');
+      }
     } catch (e) {
-      // 忽略网络错误
+      _stopOk = false;
+      showToast('停止请求没有送达后端：' + e.message, 'error');
+    }
+    if (!_stopOk) {
+      // 没停下就别动本地状态，否则界面显示"已停"而任务还在后台执行
+      renderSessions();
+      return;
     }
     // 3. 立即更新前端状态，隐藏运行指示器
     if (state.taskStatuses[sessionId]) {

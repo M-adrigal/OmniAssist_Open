@@ -37,6 +37,28 @@ function applySystemTheme() {
   setThemeIcon('auto');
 }
 
+/** 设置页专用：直接切到 light/dark/auto，不循环。 */
+function setThemeMode(mode) {
+  const m = (mode === 'dark' || mode === 'light') ? mode : 'auto';
+  if (m === 'auto') {
+    localStorage.removeItem('theme');
+    applySystemTheme();
+  } else {
+    localStorage.setItem('theme', m);
+    document.documentElement.classList.toggle('dark', m === 'dark');
+    setThemeIcon(m);
+  }
+  const btn = $('#theme-toggle');
+  if (btn) btn.title = m === 'dark' ? '当前：暗色模式' : (m === 'light' ? '当前：亮色模式' : '当前：自动模式');
+  if (typeof syncGeneralThemeButtons === 'function') syncGeneralThemeButtons();
+}
+
+function applySessionFontSize(px) {
+  const n = Math.max(11, Math.min(20, parseInt(px, 10) || 14));
+  document.documentElement.style.setProperty('--session-font-size', n + 'px');
+  try { localStorage.setItem('sessionFontSize', String(n)); } catch (e) {}
+}
+
 function toggleTheme() {
   const saved = localStorage.getItem('theme');
   if (!saved || saved === 'auto') {
@@ -155,6 +177,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const appEl = $('#app');
   const sidebarEl = $('#sidebar');
   const collapseBtn = $('#btn-collapse-sidebar');
+  const logoBtn = $('#btn-logo-sidebar');
 
   function setSidebarCollapsed(collapsed, persist) {
     appEl.classList.toggle('sidebar-collapsed', collapsed);
@@ -169,6 +192,8 @@ document.addEventListener('DOMContentLoaded', () => {
       sidebarEl.removeAttribute('aria-hidden');
     }
     collapseBtn.setAttribute('aria-expanded', String(!collapsed));
+    if (logoBtn) logoBtn.setAttribute('aria-expanded', String(!collapsed));
+    if (typeof previewDockAfterSidebarChange === 'function') previewDockAfterSidebarChange();
     if (persist) {
       try { localStorage.setItem(SIDEBAR_KEY, collapsed ? '1' : '0'); } catch (e) { /* 隐私模式下写不了，忽略 */ }
     }
@@ -194,6 +219,14 @@ document.addEventListener('DOMContentLoaded', () => {
     setSidebarCollapsed(false, true);
     if (e.detail === 0) collapseBtn.focus();
   });
+  // 收起态左上角的品牌 logo = 展开入口：点它显示左侧会话列表。
+  if (logoBtn) {
+    logoBtn.addEventListener('click', (e) => {
+      if (!appEl.classList.contains('sidebar-collapsed')) return;
+      setSidebarCollapsed(false, true);
+      if (e.detail === 0) collapseBtn.focus();
+    });
+  }
   $('#btn-rail-new').addEventListener('click', createSession);
 
   if (localStorage.getItem('thinkingMode')) {
@@ -201,7 +234,18 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   updateThinkingModeUI();
 
+  try {
+    const _savedSidebarMode = localStorage.getItem('omni_sidebar_mode');
+    if (_savedSidebarMode === 'tree' || _savedSidebarMode === 'single') {
+      state.sidebarMode = _savedSidebarMode;
+    }
+    const _savedSections = JSON.parse(localStorage.getItem('omni_sidebar_sections') || '{}');
+    if (_savedSections && typeof _savedSections === 'object') {
+      state.collapsedSidebarSections = _savedSections;
+    }
+  } catch (e) { /* ignore */ }
   loadSessions();
+  loadWorkspaces();
 
   // 恢复上次活跃的会话（刷新后不再丢失当前会话）
   const _savedSid = _loadCurrentSessionId();
@@ -214,7 +258,61 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  $('#btn-new-session').addEventListener('click', createSession);
+  $('#btn-new-session').addEventListener('click', () => createSession());
+  const sidebarFilterBtn = $('#btn-sidebar-filter');
+  if (sidebarFilterBtn) sidebarFilterBtn.addEventListener('click', _sidebarFilterToggle);
+  const sidebarSearchBtn = $('#btn-sidebar-search');
+  if (sidebarSearchBtn) sidebarSearchBtn.addEventListener('click', openSearchDialog);
+  const newWorkspaceBtn = $('#btn-new-workspace');
+  if (newWorkspaceBtn) newWorkspaceBtn.addEventListener('click', openWorkspaceCreateModal);
+  const filterMenu = $('#sidebar-filter-menu');
+  if (filterMenu) {
+    filterMenu.addEventListener('click', (e) => {
+      const mode = e.target.closest('[data-sidebar-mode]');
+      if (mode) { setSidebarMode(mode.dataset.sidebarMode); return; }
+      const sort = e.target.closest('[data-session-sort]');
+      if (sort) {
+        state.sessionSort = sort.dataset.sessionSort || 'recent';
+        _syncFilterMenuActive();
+        renderSessions();
+        return;
+      }
+      const filt = e.target.closest('[data-session-filter]');
+      if (filt) {
+        state.sessionFilterMode = filt.dataset.sessionFilter || 'all';
+        _syncFilterMenuActive();
+        renderSessions();
+      }
+    });
+  }
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#sidebar-filter-menu') && !e.target.closest('#btn-sidebar-filter')) {
+      _sidebarFilterClose();
+    }
+    if (!e.target.closest('.workspace-row-menu') && !e.target.closest('[data-workspace-menu]')) {
+      closeWorkspaceRowMenu();
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeWorkspaceRowMenu();
+  });
+  // 新建工作区弹窗
+  const wsCreateModal = $('#modal-workspace-create');
+  if (wsCreateModal) {
+    $('#btn-workspace-create-close')?.addEventListener('click', closeWorkspaceCreateModal);
+    $('#btn-workspace-create-cancel')?.addEventListener('click', closeWorkspaceCreateModal);
+    $('#btn-workspace-create-submit')?.addEventListener('click', submitWorkspaceCreate);
+    wsCreateModal.querySelector('.modal-overlay')?.addEventListener('click', closeWorkspaceCreateModal);
+    const wsNameInput = $('#workspace-name-input');
+    if (wsNameInput) {
+      wsNameInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); submitWorkspaceCreate(); }
+        if (e.key === 'Escape') closeWorkspaceCreateModal();
+      });
+    }
+  }
+  // 右下角「设置」先开极简抽屉（设置 / 用量统计 / 退出登录），
+  // 点抽屉里的「设置」才打开统一设置弹窗。
   $('#btn-settings').addEventListener('click', toggleDrawer);
   $('#btn-close-drawer').addEventListener('click', () => $('#settings-drawer').classList.add('hidden'));
 
@@ -240,13 +338,18 @@ document.addEventListener('DOMContentLoaded', () => {
   const searchDialogInput = $('#search-dialog-input');
   const searchDialogResults = $('#search-dialog-results');
   let _searchDialogTimer = null;
+  let _searchScope = 'all';
 
   // 侧栏里的搜索按钮和折叠后胶囊里的搜索按钮走同一段逻辑
   function openSearchDialog() {
     searchDialog.classList.remove('hidden');
     setTimeout(() => searchDialogInput.focus(), 100);
     searchDialogInput.value = '';
-    searchDialogResults.innerHTML = '<p class="search-dialog-hint">输入关键词搜索历史对话</p>';
+    _searchScope = 'all';
+    document.querySelectorAll('[data-search-scope]').forEach(el => {
+      el.classList.toggle('active', el.dataset.searchScope === 'all');
+    });
+    searchDialogResults.innerHTML = '<p class="search-dialog-hint">搜索会话、工作区，或当前工作区内的会话</p>';
   }
 
   $('#btn-search-dialog').addEventListener('click', openSearchDialog);
@@ -260,6 +363,16 @@ document.addEventListener('DOMContentLoaded', () => {
     searchDialog.classList.add('hidden');
   });
 
+  document.querySelectorAll('[data-search-scope]').forEach(el => {
+    el.addEventListener('click', () => {
+      _searchScope = el.dataset.searchScope || 'all';
+      document.querySelectorAll('[data-search-scope]').forEach(x => {
+        x.classList.toggle('active', x.dataset.searchScope === _searchScope);
+      });
+      if (searchDialogInput.value.trim()) searchSessionsDialog(searchDialogInput.value.trim());
+    });
+  });
+
   searchDialogInput.addEventListener('input', () => {
     clearTimeout(_searchDialogTimer);
     const query = searchDialogInput.value.trim();
@@ -271,36 +384,70 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   async function searchSessionsDialog(query) {
+    const q = String(query || '').trim();
+    if (!q) return;
     try {
-      const sessions = await API.get(`/api/sessions/search?q=${encodeURIComponent(query)}`);
-      if (sessions.length === 0) {
-        searchDialogResults.innerHTML = '<p class="search-dialog-empty">未找到匹配的对话</p>';
-        return;
+      const raw = await API.get(`/api/sessions/search?q=${encodeURIComponent(q)}`);
+      const allSessions = Array.isArray(raw) ? raw : [];
+      let scoped = allSessions;
+      if (_searchScope === 'workspace') {
+        scoped = state.currentWorkspaceId
+          ? allSessions.filter(s => s.workspace_id === state.currentWorkspaceId)
+          : allSessions.filter(s => !s.workspace_kind || s.workspace_kind === 'single');
       }
-      searchDialogResults.innerHTML = sessions.map(s => {
-        // 走统一的 formatTime：后端返回的是 "YYYY-MM-DD HH:MM:SS" 字符串，
-        // 这里历史上写成了 s.created_at * 1000（当秒级时间戳用）→ 显示 "Invalid Date"
-        const timeStr = formatTime(s.created_at);
-        return `
+      const workMatches = _searchScope === 'all'
+        ? (state.workspaces || []).filter(w => (w.name || '').toLowerCase().includes(q.toLowerCase()))
+        : [];
+      const parts = [];
+      if (workMatches.length) {
+        parts.push('<div class="search-result-section">工作区</div>');
+        parts.push(workMatches.slice(0, 12).map(w => `
+          <div class="search-dialog-item search-workspace-result" data-workspace-id="${escapeAttr(w.id)}">
+            <div class="item-icon">📁</div>
+            <div class="item-info">
+              <div class="item-title">${escapeHtml(w.name || '未命名工作区')}</div>
+              <div class="item-meta">${w.session_count || 0} 个对话</div>
+            </div>
+            <div class="item-enter">→</div>
+          </div>`).join(''));
+      }
+      const sessions = scoped.slice(0, 40);
+      if (sessions.length) {
+        parts.push('<div class="search-result-section">会话</div>');
+        parts.push(sessions.map(s => {
+          const timeStr = formatTime(s.created_at);
+          const ws = s.workspace_kind === 'project' && s.workspace_name
+            ? ` · ${escapeHtml(s.workspace_name)}` : '';
+          return `
           <div class="search-dialog-item" data-id="${s.id}">
             <div class="item-icon">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
             </div>
             <div class="item-info">
               <div class="item-title">${escapeHtml(s.title || '新对话')}</div>
-              <div class="item-meta">${timeStr} · ${s.message_count || 0} 条消息</div>
+              <div class="item-meta">${timeStr} · ${s.message_count || 0} 条消息${ws}</div>
             </div>
             <div class="item-enter">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
             </div>
-          </div>
-        `;
-      }).join('');
-
-      searchDialogResults.querySelectorAll('.search-dialog-item').forEach(el => {
+          </div>`;
+        }).join(''));
+      }
+      if (!parts.length) {
+        searchDialogResults.innerHTML = '<p class="search-dialog-empty">未找到匹配的工作区或对话</p>';
+        return;
+      }
+      searchDialogResults.innerHTML = parts.join('');
+      searchDialogResults.querySelectorAll('.search-workspace-result').forEach(el => {
         el.addEventListener('click', () => {
           searchDialog.classList.add('hidden');
-          switchSession(el.dataset.id);
+          jumpToWorkspace(el.dataset.workspaceId);
+        });
+      });
+      searchDialogResults.querySelectorAll('.search-dialog-item[data-id]').forEach(el => {
+        el.addEventListener('click', () => {
+          searchDialog.classList.add('hidden');
+          jumpToSession(el.dataset.id);
         });
       });
     } catch (e) {
@@ -627,17 +774,18 @@ document.addEventListener('DOMContentLoaded', () => {
     item.addEventListener('click', () => {
       const action = item.dataset.action;
       $('#settings-drawer').classList.add('hidden');
-      if (action === 'config') { loadConfig(); openModal('modal-config'); }
-      if (action === 'files') { loadFiles(); openModal('modal-files'); }
-      if (action === 'cloud-files') { loadCloudFiles(); openModal('modal-cloud-files'); }
-      if (action === 'skills') { loadSkills(); openModal('modal-skills'); }
-      if (action === 'mcp') { mcpCfgView(false); mcpLoad(); openModal('modal-mcp'); }
-      if (action === 'memory') { memLoad(); openModal('modal-memory'); }
-      if (action === 'avatar') { openAvatarPanel(); }
-      if (action === 'tts') { ttsSettingsOpen(); }
-      if (action === 'usage') { openUsageOverlay(); }
-      if (action === 'change-password') { openChangePassword(); }
-      if (action === 'user-management') { loadUsers(); openModal('modal-user-management'); }
+      // 抽屉项：设置 / 形象 / 文件库 / 用量统计 / 退出登录。
+      // 形象、文件库放外面（抽屉直开独立弹窗），不进设置弹窗。
+      if (action === 'settings') {
+        if (typeof openSettingsHub === 'function') openSettingsHub('password');
+      } else if (action === 'avatar') {
+        if (typeof openAvatarPanel === 'function') openAvatarPanel();
+      } else if (action === 'files') {
+        if (typeof loadCloudFiles === 'function') loadCloudFiles();
+        openModal('modal-cloud-files');
+      } else if (action === 'usage') {
+        openUsageOverlay();
+      }
       if (action === 'logout') {
         // 通知服务端吊销令牌（fire-and-forget），再清 cookie 跳转
         fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
@@ -708,7 +856,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const urlParams = new URLSearchParams(window.location.search);
   if (urlParams.get('must_change_password') === '1') {
     setTimeout(() => {
-      openChangePassword();
+      if (typeof openSettingsHub === 'function') openSettingsHub('password');
+      else openChangePassword();
       showToast('首次登录，请修改默认密码', 'info');
       if (window.history && window.history.replaceState) {
         window.history.replaceState({}, '', '/');
@@ -738,76 +887,78 @@ document.addEventListener('DOMContentLoaded', () => {
   // 于是「我明明开了」和「实际没开」会同时成立 —— 正是"搜索没生效"的来源之一。
   renderWebSearchBtn();
   $('#btn-web-search').addEventListener('click', () => {
-    const currentIdx = WEB_SEARCH_MODES.indexOf(state.webSearch);
-    const nextIdx = (currentIdx + 1) % WEB_SEARCH_MODES.length;
-    state.webSearch = WEB_SEARCH_MODES[nextIdx];
-    try { localStorage.setItem('webSearch', state.webSearch); } catch (e) { /* 隐私模式下忽略 */ }
-    renderWebSearchBtn();
+    const btn = $('#btn-web-search');
+    if (isChipMenuOpenFor(btn)) { closeChipMenus(); return; }
+    openChipMenu(btn, [
+      { value: 'off', label: '关闭', desc: '不调用联网搜索', active: state.webSearch === 'off' },
+      { value: 'auto', label: '自动', desc: '需要实时信息时自动搜索', active: state.webSearch === 'auto' },
+    ], (mode) => {
+      state.webSearch = mode;
+      try { localStorage.setItem('webSearch', state.webSearch); } catch (e) { /* 隐私模式下忽略 */ }
+      renderWebSearchBtn();
+    });
   });
 
   // 推理强度：滑块在模型面板第一层，事件绑在 initModelSwitchEvents()
   // （与模型切换共用同一个面板状态，绑在一处才不会两边各记一份）
 
-  // 会话权限模式（请求批准 / 完全访问权限）：事件绑定
-  // 注意：updateTrustUI / refreshTrustState 定义在顶层作用域，
-  // 因为 switchSession 等顶层函数需要调用它们。
+  // 会话访问范围：仅可查看 / 工作区内修改 / 完全权限（管理员）
   const btnPerm = $('#btn-perm');
 
-  // 权限按钮点击 → 切换模式（切到 full 时弹确认窗）
-  if (btnPerm) {
-    btnPerm.addEventListener('click', async () => {
-      // 未在任何 session 中：权限模式需绑定到具体会话，
-      // 先发送一条消息创建会话后再切换（符合「输入发送后创建新对话」的逻辑）
-      if (!state.currentSessionId) {
-        showToast('请先在下方输入并发送一条消息创建会话，再切换权限模式', 'info');
-        return;
-      }
-      const currentMode = btnPerm.dataset.mode || 'request';
+  // 菜单和 chip 用同一套盾牌图标：勾 / 清单 / 感叹号
+  function permModeIconSvg(mode) {
+    const inner = {
+      read: '<path d="M9 12l2 2 4-4"/>',
+      workspace: '<path d="M9 10h6M9 13h6M9 16h4"/>',
+      full: '<path d="M12 8v4M12 15h.01"/>',
+    }[mode] || '<path d="M9 10h6M9 13h6M9 16h4"/>';
+    return `<svg class="chip-menu-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l8 4v6c0 5-3.5 8-8 10-4.5-2-8-5-8-10V6z"/>${inner}</svg>`;
+  }
 
-      // 当前是 full → 直接切回 request（安全方向，无需确认）
-      if (currentMode === 'full') {
-        try {
-          const res = await API.post(`/api/chat/${state.currentSessionId}/trust`, { mode: 'request' });
-          if (!res || res.success !== true) throw new Error('返回异常');
-          updateTrustUI('request');
-          showToast('已切回「请求批准」：敏感操作前将再次需要你确认', 'info');
-        } catch (e) {
-          showToast('切换权限模式失败: ' + (e.message || e), 'error');
-        }
-        return;
-      }
-
-      // 当前是 request → 弹确认窗
-      openModal('modal-perm-confirm');
-    });
-
-    // 确认弹窗：确认按钮
-    const permConfirmOk = $('#perm-confirm-ok');
-    if (permConfirmOk) {
-      permConfirmOk.addEventListener('click', async () => {
-        closeModal('modal-perm-confirm');
-        btnPerm.disabled = true;
-        try {
-          const res = await API.post(`/api/chat/${state.currentSessionId}/trust`, { mode: 'full' });
-          if (!res || res.success !== true) throw new Error('返回异常');
-          updateTrustUI('full');
-          showToast('已切换为「完全访问权限」：敏感操作将直接执行，不再确认', 'info');
-        } catch (e) {
-          showToast('切换权限模式失败: ' + (e.message || e), 'error');
-        } finally {
-          btnPerm.disabled = false;
-        }
-      });
-    }
-
-    // 确认弹窗：取消按钮
-    const permConfirmCancel = $('#perm-confirm-cancel');
-    if (permConfirmCancel) {
-      permConfirmCancel.addEventListener('click', () => closeModal('modal-perm-confirm'));
+  async function applyPermMode(mode) {
+    if (!btnPerm || mode === btnPerm.dataset.permMode) return;
+    btnPerm.disabled = true;
+    try {
+      const res = await API.post(`/api/chat/${state.currentSessionId}/trust`, { mode });
+      if (!res || res.success !== true) throw new Error('返回异常');
+      updateTrustUI(res.mode || mode);
+      showToast(`访问范围：${PERM_MODE_LABELS[res.mode || mode] || mode}`, 'info');
+    } catch (e) {
+      showToast('切换访问范围失败: ' + (e.message || e), 'error');
+    } finally {
+      btnPerm.disabled = false;
     }
   }
 
-  // 权限范围说明已统一放入切换确认弹窗（modal-perm-confirm），不再单独维护 ⓘ 气泡
+  if (btnPerm) {
+    btnPerm.addEventListener('click', () => {
+      if (isChipMenuOpenFor(btnPerm)) { closeChipMenus(); return; }
+      const isAdmin = !!(state.currentUser && state.currentUser.user_type === 'admin');
+      // 草稿态没有会话：菜单改的是「新会话默认权限」，发第一句话时落库。
+      const cur = state.currentSessionId
+        ? (btnPerm.dataset.permMode || 'workspace')
+        : (typeof getDefaultPermissionMode === 'function'
+            ? getDefaultPermissionMode() : (btnPerm.dataset.permMode || 'workspace'));
+      const items = [
+        { value: 'read', label: '仅可查看', desc: '只读取，不写文件、不执行命令', active: cur === 'read', icon: permModeIconSvg('read') },
+        { value: 'workspace', label: '工作区内修改', desc: '生成/修改本会话文件，敏感操作仍需确认', active: cur === 'workspace', icon: permModeIconSvg('workspace') },
+      ];
+      if (isAdmin) {
+        items.push({ value: 'full', label: '完全权限', desc: '仅管理员；敏感操作直接执行', active: cur === 'full', icon: permModeIconSvg('full') });
+      }
+      openChipMenu(btnPerm, items, (mode) => {
+        if (!state.currentSessionId) {
+          const saved = typeof setDefaultPermissionMode === 'function'
+            ? setDefaultPermissionMode(mode) : mode;
+          showToast(`新会话默认权限：${PERM_MODE_LABELS[saved] || saved}`, 'info');
+          return;
+        }
+        void applyPermMode(mode);
+      });
+    });
+  }
+
+  // 访问范围的说明现在直接写在每个选项的 desc 里，不再有独立弹窗
 
   // 保存搜索配置
   // 配置标签页切换
@@ -818,10 +969,14 @@ document.addEventListener('DOMContentLoaded', () => {
   // 快捷键
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      // 记忆内容已内嵌进设置弹窗：读记忆面板是否 active，不能只看空壳弹窗的 hidden
+      const hub = $('#modal-settings-hub');
+      const memInHub = hub && !hub.classList.contains('hidden')
+        && hub.querySelector('.hub-panel[data-panel="memory"].active');
       const memModal = $('#modal-memory');
-      const memOpen = memModal && !memModal.classList.contains('hidden');
-      if (memOpen) {
-        memTryClose(memModal, () => closeAllModals());
+      const memStandalone = memModal && !memModal.classList.contains('hidden');
+      if (memInHub || memStandalone) {
+        memTryClose(memInHub ? hub : memModal, () => closeAllModals());
       } else {
         closeAllModals();
       }

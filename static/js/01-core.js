@@ -21,6 +21,15 @@ const API = {
     if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
     return res.json();
   },
+  async patch(url, body) {
+    const res = await fetch(url, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+    return res.json();
+  },
   async put(url, body) {
     const res = await fetch(url, {
       method: 'PUT',
@@ -44,6 +53,15 @@ const COMMANDS = [
 
 let state = {
   sessions: [],
+  workspaces: [],
+  currentWorkspaceId: null,
+  draftWorkspaceId: null,
+  sidebarMode: 'tree',            // tree = 单对话 + 工作区；single = 仅单对话
+  sessionSort: 'recent',          // recent | title
+  sessionFilterMode: 'active',    // active | all | archived
+  expandedWorkspaces: {},         // { workspaceId: true }
+  collapsedSidebarSections: {},   // { singles: true, workspaces: true }
+  singlesExpanded: false,         // 混合视图默认只露最近 5 条单对话
   currentSessionId: null,
   isStreaming: false,
   streamingSessionId: null,
@@ -70,7 +88,9 @@ let state = {
   uploadFiles: {},
   selectedSkills: [],   // 技能面板里勾选的技能（本轮显式使用，刷新即清空）
   selectedAgents: [],   // 技能面板里勾选的子智能体（本轮优先委派，刷新即清空）
-  taskStatuses: {},  // { sessionId: { status, user_message, started_at, completed_at } }
+  taskStatuses: {},
+  taskStatusesLoaded: false,  // { sessionId: { status, user_message, started_at, completed_at } }
+  pendingFinalSync: new Set(),  // SSE 未收到 done 就断开的会话，等任务状态落定后强制同步历史
   acknowledgedTasks: new Set(),  // 已查看过的完成任务 session_id
   subscribingSessionId: null,  // 正在订阅后台任务的 session_id
   sessionFilter: '',  // 侧栏本地过滤词（只筛标题，不做全文搜索）

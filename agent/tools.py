@@ -2,6 +2,12 @@ import json
 import os
 import inspect
 
+# 系统技能里真正会写磁盘/执行命令的例外；其余系统技能仍按只读处理。
+_SYSTEM_WRITE_SKILLS = {
+    "save_word", "save_excel", "save_pdf", "save_ppt", "save_text", "use_vendor",
+}
+_SYSTEM_EXEC_SKILLS = {"run_command"}
+
 
 def classify_skill_risk(script) -> tuple:
     """根据技能执行模式与来源判定工具的审批风险。
@@ -18,6 +24,16 @@ def classify_skill_risk(script) -> tuple:
     is_sys = getattr(script, "is_system", True)
     if mode == "local_execution":
         if is_sys:
+            # 系统技能不是天然只读：save_* / use_vendor 会落盘，run_command 会执行
+            # 命令。过去一律按 read 放行，导致工作区模式下写文件不弹审批，
+            # 只读模式下 run_command 还能用 tee 绕过写边界。
+            _name = str(getattr(script, "name", "") or "")
+            if _name in _SYSTEM_WRITE_SKILLS:
+                # 工作区内的生成/修改直接放行；删除/安装仍由终端策略逐项拦截。
+                return ("write", False, "系统技能：生成/覆盖工作区文件")
+            if _name in _SYSTEM_EXEC_SKILLS:
+                # run_command 的沙箱命令白名单本身已排除 rm/安装器；写文件直接放行。
+                return ("exec", False, "系统技能：执行沙箱命令")
             return ("read", False, "系统技能：在沙箱中执行自定义代码（已隔离）")
         return ("exec", True, "执行你自定义的 Python 代码（沙箱隔离，执行前需你确认）")
     if mode == "http_request":
@@ -37,7 +53,9 @@ class ToolRegistry:
     def register_tool(self, name, description, parameters, func,
                       risk_level: str = "safe", risk_description: str = None,
                       require_approval: bool = None,
-                      block_during_stream: bool = False):
+                      block_during_stream: bool = False,
+                      skill_name: str = None, skill_version: int = 1,
+                      skill_code_hash: str = "", skill_manifest: dict = None):
         """注册一个工具
 
         Args:
@@ -63,6 +81,12 @@ class ToolRegistry:
             "risk_description": risk_description,
             "require_approval": require_approval,
             "block_during_stream": block_during_stream,
+            "skill": ({
+                "name": skill_name,
+                "version": int(skill_version or 1),
+                "code_hash": str(skill_code_hash or ""),
+                "manifest": skill_manifest or {},
+            } if skill_name else None),
         }
 
     def get_all_openai_specs(self):
@@ -84,7 +108,7 @@ class ToolRegistry:
         return specs
 
     def execute(self, name, arguments: dict, user_id: int = None, public_id: str = None,
-                usage_sink=None) -> str:
+                usage_sink=None, session_id: str = None) -> str:
         """根据工具名和参数执行对应的函数
 
         Args:
@@ -116,6 +140,8 @@ class ToolRegistry:
                 injected['_user_id'] = user_id
             if public_id is not None:
                 injected['_public_id'] = public_id
+            if session_id is not None:
+                injected['_session_id'] = session_id
             if injected:
                 try:
                     params = inspect.signature(func).parameters

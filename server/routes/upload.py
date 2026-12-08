@@ -34,8 +34,10 @@ def _get_project_root():
 
 
 def _get_upload_dir(user_id: int, session_id: str) -> str:
+    """读场景：优先工作区 uploads，其次两代旧目录（不迁移、不建目录）。"""
     project_root = _get_project_root()
-    return os.path.join(project_root, "document_output", str(user_id), "uploads", session_id)
+    from agent.session_files import existing_uploads_dir
+    return existing_uploads_dir(project_root, str(user_id), session_id)
 
 
 # session_id 只允许这一组字符：真实会话 id 是 uuid4，不会含分隔符或点号。
@@ -46,13 +48,15 @@ _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9\-]{1,64}$")
 def _resolve_session_dir(user: dict, session_id: str, *, must_own: bool = True) -> str:
     """解析「当前用户在某会话下的上传目录」，是全部上传接口的唯一入口。
 
-    三层校验，缺一不可（历史上这里完全不校验，导致任意目录读写删）：
+    四层校验，缺一不可（历史上这里完全不校验，导致任意目录读写删）：
       ① 格式：只允许 [A-Za-z0-9-]，拒绝 .. / \\ 等路径分隔符；
-      ② 边界：realpath 后必须落在本人 uploads 目录内（含 os.sep 防兄弟目录前缀）；
-      ③ 归属：会话若存在于库中，必须属于本人（管理员也不例外）。
+      ② 归属：会话若存在于库中，必须属于本人（先校验，再谈迁移；
+         否则会把别人的附件搬到自己工作区）；
+      ③ 边界：realpath 后必须落在本人目录内（含 os.sep 防兄弟目录前缀）；
+      ④ 落点：统一进工作区 workspaces/{sid}/uploads，并把旧目录附件迁进来。
 
     会话不存在时放行——前端存在「先上传再发首条消息」的时序，且路径已被
-    ② 限制在本人目录内，最多污染自己的空间。
+    ③ 限制在本人目录内，最多污染自己的空间。
     """
     sid = (session_id or "").strip()
     if not sid:
@@ -60,17 +64,7 @@ def _resolve_session_dir(user: dict, session_id: str, *, must_own: bool = True) 
     if not _SESSION_ID_RE.fullmatch(sid):
         raise HTTPException(status_code=400, detail="session_id 格式不合法")
 
-    project_root = _get_project_root()
-    uploads_root = os.path.realpath(
-        os.path.join(project_root, "document_output", str(user["public_id"]), "uploads")
-    )
-    target = os.path.realpath(os.path.join(uploads_root, sid))
-    if target != uploads_root and not target.startswith(uploads_root + os.sep):
-        raise HTTPException(status_code=400, detail="session_id 格式不合法")
-
     if must_own:
-        # 会话存在但不属于本人 → 拒绝（杜绝跨租户读写）。
-        # 与 sessions.py 的口径一致：不存在与非本人统一 404，不泄露存在性。
         try:
             from server.database import get_session
             sess = get_session(sid)
@@ -79,6 +73,19 @@ def _resolve_session_dir(user: dict, session_id: str, *, must_own: bool = True) 
         if sess is not None and sess.get("user_id") != user.get("db_id"):
             raise HTTPException(status_code=404, detail="会话不存在")
 
+    project_root = _get_project_root()
+    from agent.session_files import uploads_dir, migrate_legacy_uploads
+    # 只做「旧目录 → 工作区」的懒迁移；不在这里建目录。
+    # 理由：resolve 会被列表/引用接口调用，读接口不该顺手造工作区；
+    # 真正上传时 upload_files 会 makedirs。
+    target = os.path.realpath(uploads_dir(project_root, str(user["public_id"]), sid))
+    migrate_legacy_uploads(project_root, str(user["public_id"]), sid)
+
+    user_root = os.path.realpath(
+        os.path.join(project_root, "document_output", str(user["public_id"]))
+    )
+    if target != user_root and not target.startswith(user_root + os.sep):
+        raise HTTPException(status_code=400, detail="session_id 格式不合法")
     return target
 
 
@@ -229,6 +236,35 @@ def _is_valid_image(content: bytes, ext: str) -> bool:
     return False
 
 
+def _all_upload_roots(user: dict) -> list:
+    """本人所有上传目录：工作区（v2）+ 两代旧结构，供跨会话列表/引用使用。
+
+    同一个 sid 只取第一处（工作区优先），避免迁移期同一文件被列两遍。
+    """
+    project_root = _get_project_root()
+    owner = str(user["public_id"])
+    found = {}
+    ws_root = os.path.join(project_root, "document_output", owner, "workspaces")
+    if os.path.isdir(ws_root):
+        for sid in sorted(os.listdir(ws_root)):
+            d = os.path.join(ws_root, sid, "uploads")
+            if os.path.isdir(d):
+                found.setdefault(sid, d)
+    sessions_root = os.path.join(project_root, "document_output", owner, "sessions")
+    if os.path.isdir(sessions_root):
+        for sid in sorted(os.listdir(sessions_root)):
+            d = os.path.join(sessions_root, sid, "uploads")
+            if os.path.isdir(d):
+                found.setdefault(sid, d)
+    legacy_root = os.path.join(project_root, "document_output", owner, "uploads")
+    if os.path.isdir(legacy_root):
+        for sid in sorted(os.listdir(legacy_root)):
+            d = os.path.join(legacy_root, sid)
+            if os.path.isdir(d):
+                found.setdefault(sid, d)
+    return list(found.items())
+
+
 def _safe_filename(filename: str) -> str:
     name, ext = os.path.splitext(filename)
     name = "".join(c for c in name if c.isalnum() or c in "._- ()（）")
@@ -241,18 +277,12 @@ def _safe_filename(filename: str) -> str:
 def list_all_uploads(request: Request, search: str = Query("")):
     user = get_current_user(request)
     project_root = _get_project_root()
-    uploads_root = os.path.join(project_root, "document_output", str(user["public_id"]), "uploads")
-    if not os.path.isdir(uploads_root):
-        return {"files": [], "count": 0}
 
     from agent.file_parser import parse_file, generate_file_summary
 
     result = []
     search_lower = search.strip().lower()
-    for session_id in sorted(os.listdir(uploads_root)):
-        session_dir = os.path.join(uploads_root, session_id)
-        if not os.path.isdir(session_dir):
-            continue
+    for session_id, session_dir in _all_upload_roots(user):
         for fname in sorted(os.listdir(session_dir)):
             fpath = os.path.join(session_dir, fname)
             if os.path.isfile(fpath) and not fname.startswith("."):
@@ -280,11 +310,13 @@ def list_all_uploads(request: Request, search: str = Query("")):
 def delete_all_upload(request: Request, path: str = Query(...)):
     user = get_current_user(request)
     project_root = _get_project_root()
-    uploads_root = os.path.join(project_root, "document_output", str(user["public_id"]), "uploads")
+    allowed_roots = [os.path.realpath(d) for _, d in _all_upload_roots(user)]
+    allowed_roots.append(os.path.realpath(
+        os.path.join(project_root, "document_output", str(user["public_id"]))
+    ))
 
     full_path = os.path.realpath(os.path.join(project_root, path))
-    _uploads_real = os.path.realpath(uploads_root)
-    if full_path != _uploads_real and not full_path.startswith(_uploads_real + os.sep):
+    if not any(full_path.startswith(r + os.sep) for r in allowed_roots):
         raise HTTPException(status_code=403, detail="禁止访问")
 
     if not os.path.isfile(full_path):
@@ -310,7 +342,7 @@ async def reference_files(request: Request):
         raise HTTPException(status_code=400, detail=f"一次最多引用 {MAX_UPLOAD_COUNT} 个文件")
 
     project_root = _get_project_root()
-    uploads_root = os.path.join(project_root, "document_output", str(user["public_id"]), "uploads")
+    user_root = os.path.realpath(os.path.join(project_root, "document_output", str(user["public_id"])))
     target_dir = _resolve_session_dir(user, target_session_id)
     os.makedirs(target_dir, exist_ok=True)
 
@@ -327,8 +359,7 @@ async def reference_files(request: Request):
 
     for rel_path in paths:
         src_path = os.path.realpath(os.path.join(project_root, rel_path))
-        _uploads_real = os.path.realpath(uploads_root)
-        if src_path != _uploads_real and not src_path.startswith(_uploads_real + os.sep):
+        if not src_path.startswith(user_root + os.sep):
             errors.append(f"{rel_path}: 路径不在允许范围内")
             continue
         if not os.path.isfile(src_path):
@@ -365,7 +396,7 @@ def upload_thumb(session_id: str = Query(...), filename: str = Query(...),
     """按「会话 + 文件名」取一张已上传图片的原始字节，供聊天气泡里显示缩略图。
 
     为什么不用 `/api/files/preview?path=`：会话历史里只存了文件名（没存完整路径），
-    而前端拿不到 public_id，拼不出 `document_output/{public_id}/uploads/{sid}/...`。
+    而前端拿不到 public_id，拼不出 `document_output/{public_id}/workspaces/{sid}/uploads/...`。
     这里用 `_resolve_session_dir` 做同样的三层校验（格式 / 边界 / 归属），
     把「文件名」限制在本人该会话的上传目录内。
     """

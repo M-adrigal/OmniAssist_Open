@@ -91,10 +91,14 @@ async function confirmPickerSelection() {
 
   if (!state.currentSessionId) {
     try {
-      const s = await API.post('/api/sessions', { title: '文件对话' });
+      const s = await API.post('/api/sessions', { title: '文件对话', workspace_id: state.draftWorkspaceId || null });
+      if (s.workspace_id) state.currentWorkspaceId = s.workspace_id;
       state.currentSessionId = s.id;
+      state.draftWorkspaceId = null;
+      if (s.workspace_id) state.currentWorkspaceId = s.workspace_id;
       refreshChatModelBadge();
       await loadSessions();
+      if (typeof loadWorkspaces === 'function') await loadWorkspaces();
     } catch (e) {
       showToast('创建会话失败: ' + e.message, 'error');
       return;
@@ -217,24 +221,124 @@ function closeAllModals() {
 
 // ===== 会话权限模式（请求批准 / 完全访问权限）=====
 // 定义在顶层作用域：switchSession / sendMessage 等顶层函数需要调用。
+const PERM_MODE_LABELS = {
+  read: '仅可查看',
+  workspace: '工作区内修改',
+  full: '完全权限',
+};
+
 function updateTrustUI(mode) {
   const btnPerm = $('#btn-perm');
   if (!btnPerm) return;
-  const m = (mode === 'full') ? 'full' : 'request';
+  const m = PERM_MODE_LABELS[mode] ? mode : 'workspace';
   btnPerm.dataset.mode = m;
-
-  // active 类复用 btn-web-search 的高亮样式
-  if (m === 'full') btnPerm.classList.add('active');
-  else btnPerm.classList.remove('active');
-
+  // 三档都是「已选中」；颜色不再区分危险级别
+  btnPerm.classList.add('active');
+  btnPerm.dataset.permMode = m;
   const permLabel = $('#perm-label');
-  if (permLabel) permLabel.textContent = (m === 'full') ? '完全访问' : '请求批准';
+  if (permLabel) permLabel.textContent = PERM_MODE_LABELS[m];
+  btnPerm.title = m === 'full'
+    ? '访问范围：完全权限（管理员，敏感操作直接执行）'
+    : m === 'workspace'
+      ? '访问范围：工作区内修改（敏感操作仍需确认）'
+      : '访问范围：仅可查看（不写文件、不执行命令）';
+}
+
+// ===== 上拉选择菜单（联网搜索 / 访问范围）=====
+// 工具栏在页面底部，菜单必须往上弹；两个 chip 共用同一份定位/关闭逻辑，
+// 避免各写一套「点到外面不关、切另一个不关」。
+let _chipMenuState = null;
+let _chipMenuDocBound = false;
+
+function _chipMenuBindDismiss() {
+  if (_chipMenuDocBound) return;
+  _chipMenuDocBound = true;
+  document.addEventListener('click', (e) => {
+    if (!_chipMenuState) return;
+    if (e.target.closest('#chip-menu') || e.target.closest('#btn-web-search')
+        || e.target.closest('#btn-perm')) return;
+    closeChipMenus();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeChipMenus();
+  });
+}
+
+function closeChipMenus() {
+  if (!_chipMenuState) return;
+  const { menu, trigger } = _chipMenuState;
+  if (menu) menu.classList.add('hidden');
+  if (trigger) {
+    trigger.classList.remove('chip-menu-open');
+    trigger.setAttribute('aria-expanded', 'false');
+  }
+  _chipMenuState = null;
+}
+
+function isChipMenuOpenFor(trigger) {
+  return !!(_chipMenuState && _chipMenuState.trigger === trigger);
+}
+
+function openChipMenu(trigger, items, onPick) {
+  if (!trigger) return;
+  _chipMenuBindDismiss();
+  closeChipMenus();
+
+  const host = trigger.closest('.chat-input-toolbar') || trigger.parentElement;
+  let menu = $('#chip-menu');
+  if (!menu) {
+    menu = document.createElement('div');
+    menu.id = 'chip-menu';
+    menu.className = 'chip-menu hidden';
+    menu.setAttribute('role', 'menu');
+  }
+  if (host && menu.parentElement !== host) host.appendChild(menu);
+
+  menu.innerHTML = (items || []).map(it => {
+    const active = !!it.active;
+    return `<button type="button" class="chip-menu-item${active ? ' active' : ''}"`
+      + ` data-value="${escapeAttr(it.value)}" role="menuitemradio" aria-checked="${active}"`
+      + `${it.disabled ? ' disabled' : ''}>`
+      + (it.icon ? `<span class="chip-menu-icon">${it.icon}</span>` : '')
+      + '<span class="chip-menu-text">'
+      + `<b>${escapeHtml(it.label || '')}</b>`
+      + `${it.desc ? `<small>${escapeHtml(it.desc)}</small>` : ''}`
+      + '</span>'
+      + `<span class="chip-menu-check" aria-hidden="true">${active ? '✓' : ''}</span>`
+      + '</button>';
+  }).join('');
+  menu.onclick = (e) => {
+    const btn = e.target.closest('.chip-menu-item');
+    if (!btn || btn.disabled) return;
+    const value = btn.dataset.value;
+    closeChipMenus();
+    if (typeof onPick === 'function') onPick(value);
+  };
+
+  menu.classList.remove('hidden');
+  // 菜单宽度由 CSS 定；展开后按触发器左缘对齐，右边越界时向左夹
+  if (host) {
+    const hostRect = host.getBoundingClientRect();
+    const trigRect = trigger.getBoundingClientRect();
+    const maxLeft = Math.max(8, host.clientWidth - menu.offsetWidth - 8);
+    const left = Math.min(Math.max(8, trigRect.left - hostRect.left), maxLeft);
+    menu.style.left = left + 'px';
+  }
+  trigger.classList.add('chip-menu-open');
+  trigger.setAttribute('aria-expanded', 'true');
+  _chipMenuState = { menu, trigger };
 }
 
 // 拉取当前会话的权限模式并刷新 UI（切换/新建会话时调用）
 async function refreshTrustState() {
   const sid = state.currentSessionId;
-  if (!sid) { updateTrustUI('request'); return; }
+  if (!sid) {
+    // 草稿态没有会话可查，就显示「新会话默认权限」，而不是写死请求批准
+    const fallback = typeof getDefaultPermissionMode === 'function'
+      ? getDefaultPermissionMode() : 'workspace';
+    updateTrustUI(fallback);
+    return;
+  }
   try {
     const data = await API.get(`/api/chat/${sid}/trust`);
     updateTrustUI(data && data.mode);

@@ -71,6 +71,31 @@ def _is_disable_marker(row: dict) -> bool:
     return not content and scripts in ("", "[]")
 
 
+def _skill_capability_meta(user_id: int, name: str, version, code_hash,
+                           manifest_json="{}") -> dict:
+    """给列表/详情补版本、能力摘要与信任状态。"""
+    import json as _json
+    mf = {}
+    try:
+        mf = _json.loads(manifest_json or "{}")
+    except Exception:
+        mf = {}
+    version = int(version or 1)
+    code_hash = str(code_hash or "")
+    try:
+        from server.stores import skill_trust
+        trusted = bool(skill_trust.is_trusted(user_id, name, version, code_hash))
+    except Exception:
+        trusted = False
+    try:
+        from agent import skill_manifest as _sm
+        summ = _sm.summary(mf) if mf else ""
+    except Exception:
+        summ = ""
+    return {"version": version, "code_hash": code_hash,
+            "manifest": mf, "manifest_summary": summ, "trusted": trusted}
+
+
 @router.get("")
 def list_skills(request: Request, user_only: bool = False):
     """获取技能列表
@@ -109,8 +134,23 @@ def list_skills(request: Request, user_only: bool = False):
     system_names = set(registry.get_system_skill_names()) if registry else set()
 
     # 用户技能（从数据库）
+    # 先把磁盘技能加载进 registry，列表才能拿到 sidecar 的版本/能力；
+    # 否则 DB 索引里的旧行没有 manifest，界面会显示“无能力/待审查”但摘要为空。
+    try:
+        if registry:
+            registry.load_user_skills_from_fs(user_id)
+    except Exception:
+        pass
+    disk_skills = registry.get_user_skills(user_id) if registry else {}
+    # 幽灵行（表里有、磁盘没有、又不是上传技能）不列出来：
+    # 否则用户会看到一条「删了又出现」的技能，点进去还没有内容。
+    try:
+        from agent.skill_sync import visible_db_rows
+        _rows = visible_db_rows(get_user_skills(user_id), disk_skills.keys())
+    except Exception:
+        _rows = get_user_skills(user_id)
     db_skill_names = set()
-    for s in get_user_skills(user_id):
+    for s in _rows:
         # 跳过纯禁用标记：它只是开关状态，不是一个真实技能
         if _is_disable_marker(s):
             continue
@@ -122,6 +162,15 @@ def list_skills(request: Request, user_only: bool = False):
         except (json.JSONDecodeError, TypeError):
             scripts = []
         db_skill_names.add(s["skill_name"])
+        _disk = disk_skills.get(s["skill_name"])
+        if _disk is not None:
+            _cap = _skill_capability_meta(user_id, _disk.name, _disk.version,
+                                          _disk.code_hash,
+                                          json.dumps(_disk.manifest or {}, ensure_ascii=False))
+        else:
+            _cap = _skill_capability_meta(user_id, s["skill_name"],
+                                          s.get("skill_version", 1), s.get("code_hash", ""),
+                                          s.get("manifest_json") or "{}")
         result["user_skills"].append({
             "id": s["id"],
             "name": s["skill_name"],
@@ -133,6 +182,7 @@ def list_skills(request: Request, user_only: bool = False):
             "updated_at": s.get("updated_at", ""),
             "source": s.get("source") or "editor",
             "risk_level": s.get("risk_level") or "low",
+            **_cap,
         })
 
     # 用户技能（从文件系统，补充数据库中没有的技能）
@@ -152,6 +202,9 @@ def list_skills(request: Request, user_only: bool = False):
                 "created_at": "",
                 "updated_at": "",
                 "source": "filesystem",
+                **_skill_capability_meta(user_id, skill.name, skill.version,
+                                         skill.code_hash,
+                                         json.dumps(skill.manifest or {}, ensure_ascii=False)),
             })
     except Exception:
         pass
@@ -282,6 +335,20 @@ def get_skill(skill_id: int, request: Request):
     raise HTTPException(status_code=404, detail="技能不存在")
 
 
+def _manifest_payload(name: str, content: str, scripts_json: str) -> dict:
+    """从 API 提交的内容生成 sidecar 等价 manifest（DB 技能没有磁盘 sidecar）。"""
+    try:
+        from agent import skill_manifest as _sm
+        try:
+            scripts = json.loads(scripts_json or "[]")
+        except Exception:
+            scripts = []
+        mf = _sm.default_manifest(name, content, scripts)
+        return _sm.attach_hash(mf, content, scripts)
+    except Exception:
+        return {}
+
+
 @router.post("")
 def create_skill(body: SkillCreate, request: Request):
     """创建用户技能
@@ -310,7 +377,13 @@ def create_skill(body: SkillCreate, request: Request):
         raise HTTPException(status_code=400, detail=f"技能名称 '{name}' 与系统技能冲突")
 
     try:
-        saved = save_user_skill(user_id, name, content, scripts, enabled=1)
+        _mf = _manifest_payload(name, content, scripts)
+        saved = save_user_skill(
+            user_id, name, content, scripts, enabled=1,
+            skill_version=_mf.get("version", 1),
+            code_hash=_mf.get("code_hash", ""),
+            manifest_json=json.dumps(_mf, ensure_ascii=False),
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"保存失败: {e}")
 
@@ -354,6 +427,37 @@ def update_skill(skill_id: int, body: SkillUpdate, request: Request):
     success = update_user_skill(skill_id, **updates)
     if not success:
         raise HTTPException(status_code=500, detail="更新失败")
+
+    # 只有内容/脚本变化才版本 +1；单纯启停不失效信任。
+    try:
+        if "skill_content" not in updates and "skill_scripts" not in updates:
+            raise RuntimeError("no-content-change")
+        from server.database import _get_connection
+        from agent import skill_manifest as _sm
+        _conn = _get_connection()
+        _row = _conn.execute("SELECT * FROM user_skills WHERE id=?", (skill_id,)).fetchone()
+        if _row:
+            _content = _row["skill_content"] or ""
+            try:
+                _scripts = json.loads(_row["skill_scripts"] or "[]")
+            except Exception:
+                _scripts = []
+            try:
+                _old_mf = json.loads(_row["manifest_json"] or "{}")
+            except Exception:
+                _old_mf = {}
+            _mf = _sm.normalize_manifest(_old_mf or _sm.default_manifest(
+                _row["skill_name"], _content, _scripts), skill_name=_row["skill_name"])
+            _mf["version"] = max(1, int(_row["skill_version"] or 1)) + 1
+            _mf = _sm.attach_hash(_mf, _content, _scripts)
+            _conn.execute(
+                "UPDATE user_skills SET skill_version=?, code_hash=?, manifest_json=? WHERE id=?",
+                (_mf.get("version", 1), _mf.get("code_hash", ""),
+                 json.dumps(_mf, ensure_ascii=False), skill_id),
+            )
+            _conn.commit()
+    except Exception:
+        pass
 
     # 清除缓存
     registry = get_skill_registry()

@@ -37,10 +37,19 @@ class ChatRequest(BaseModel):
 
 class SessionCreate(BaseModel):
     title: Optional[str] = None
+    workspace_id: Optional[str] = None
 
 
 class SessionRename(BaseModel):
     title: str
+
+
+class WorkspaceCreate(BaseModel):
+    name: Optional[str] = None
+
+
+class WorkspaceRename(BaseModel):
+    name: str
 
 
 class ModelConfigUpdate(BaseModel):
@@ -103,6 +112,10 @@ class MemoryEnabledUpdate(BaseModel):
     enabled: bool
 
 
+class MemoryAutoUpdate(BaseModel):
+    enabled: bool
+
+
 class MemoryItemRequest(BaseModel):
     section_key: str
     content: Optional[str] = None
@@ -136,6 +149,8 @@ class MemoryVersion(BaseModel):
     reason: str
     chars: int = 0
     created_at: Optional[str] = None
+    # 这一版是否就是当前内容（界面用它打「当前」标记，免得用户分不清落点）
+    is_current: bool = False
 
 
 class MemoryResponse(BaseModel):
@@ -150,6 +165,8 @@ class MemoryResponse(BaseModel):
     # 段定义：界面按它渲染，新增段前端不用改代码
     registry: List[Dict[str, Any]] = []
     enabled: int = 1
+    auto_enabled: int = 1
+    candidates: List[Dict[str, Any]] = []
     updated_at: Optional[str] = None
     text: str = ""
     total_chars: int = 0
@@ -157,6 +174,9 @@ class MemoryResponse(BaseModel):
     limits: Dict[str, Any] = {"total_chars": 4000, "recent_items": 20}
     version_count: int = 0
     versions: List[MemoryVersion] = []
+    # 自动记忆最近一次运行的可见状态：{last_run_at, status, detail, session_id}
+    # 后台提取失败时界面要能直接说「上次失败 / 已跳过（原因）」，不能只留在日志里。
+    auto_state: Optional[Dict[str, Any]] = None
 
 
 class MemoryExtractRequest(BaseModel):

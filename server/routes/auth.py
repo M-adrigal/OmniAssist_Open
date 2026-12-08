@@ -490,6 +490,15 @@ def login(req: LoginRequest, request: Request):
 @router.post("/logout")
 def logout(request: Request):
     token = request.cookies.get("auth_token") or request.headers.get("Authorization", "").replace("Bearer ", "")
+    # 退出登录时停止该用户仍在执行/等待审批的任务，避免后台孤儿任务。
+    try:
+        from server.routes.auth import get_current_user
+        _u = get_current_user(request)
+        if _u:
+            from server.chat.tasks import cancel_user_tasks
+            cancel_user_tasks(_u["db_id"])
+    except Exception:
+        pass
     if token:
         _revoked_tokens.add(token)
         _active_tokens.pop(token, None)

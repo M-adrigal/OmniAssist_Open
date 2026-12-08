@@ -201,18 +201,18 @@
 /* 审批卡片（在底部栏中使用） */
 .approval-bar .approval-card {
   margin: 0;
-  border: 1px solid var(--danger, #e5484d);
+  border: 1px solid var(--line-soft);
   border-radius: var(--radius-lg);
   background: var(--bg-primary, #fff);
   overflow: hidden;
-  box-shadow: 0 4px 20px rgba(229, 72, 77, 0.15), 0 0 0 1px rgba(229, 72, 77, 0.08);
+  box-shadow: 0 12px 30px rgba(16, 24, 40, 0.14), 0 1px 3px rgba(16, 24, 40, 0.06);
 }
 
 /* 内嵌在消息中的旧审批卡片（兼容历史消息渲染） */
 .message-body > .approval-card,
 .session-messages > .approval-card {
   margin: 12px 0;
-  border: 1px solid var(--danger, #e5484d);
+  border: 1px solid var(--line-soft);
   border-radius: 10px;
   background: var(--bg-hover, #fafafa);
   overflow: hidden;
@@ -231,8 +231,8 @@
   padding: 10px 14px;
   font-weight: 600;
   font-size: var(--fs-lg);
-  background: rgba(229, 72, 77, 0.08);
-  border-bottom: 1px solid var(--border, #eee);
+  background: var(--surface-sunken);
+  border-bottom: 1px solid var(--line-soft);
 }
 .approval-icon { font-size: var(--fs-xl); }
 .approval-items { padding: 10px 14px; display: flex; flex-direction: column; gap: 10px; }
@@ -348,13 +348,13 @@
 
 /* 审批栏暗色模式 */
 .dark .approval-bar .approval-card {
-  background: #1a1a1a;
-  border-color: rgba(239, 68, 68, 0.5);
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(239, 68, 68, 0.15);
+  background: var(--bg-primary);
+  border-color: var(--line-soft);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.45);
 }
 .dark .approval-bar .approval-card-header {
-  background: rgba(239, 68, 68, 0.12);
-  border-color: #333;
+  background: var(--surface-sunken);
+  border-color: var(--line-soft);
 }
 .dark .approval-bar .approval-item {
   background: #222;
@@ -389,3 +389,206 @@
   border-color: #555;
 }
 
+
+/* 审批卡：右上角关闭并结束任务 */
+.approval-card-header { position: relative; }
+.approval-close {
+  margin-left: auto; width: 24px; height: 24px; border: none; border-radius: 6px;
+  background: transparent; color: var(--text-muted); font-size: 18px; line-height: 1;
+  cursor: pointer;
+}
+.approval-close:hover { background: var(--bg-hover); color: var(--text-primary); }
+.approval-card.approval-expired { opacity: .72; }
+.approval-card.approval-expired .approval-desc { color: var(--text-muted); }
+/* 连接断了但任务还在等确认：卡片保持可点，只把提示行标成警示色 */
+.approval-card.approval-stale .approval-status { color: var(--warning); }
+
+
+/* ===== 审批 v2：浮在输入框上方，不占消息流 ===== */
+.chat-composer > .approval-bar {
+  position: absolute;
+  /* 与 .chat-composer 外框严格重合：它就是用户看到的输入卡。 */
+  left: 0;
+  right: 0;
+  /* 停在输入卡工具条上方：覆盖文本输入区，但不盖住模型选择/发送按钮。 */
+  bottom: 44px;
+  top: auto;
+  width: auto;
+  max-width: none;
+  max-height: min(64vh, 460px);
+  margin: 0;
+  transform: none;
+  z-index: 40;
+  animation: approvalSlideUp .16s ease;
+}
+.chat-composer > .approval-bar .approval-card {
+  max-height: min(64vh, 460px);
+  display: flex;
+  flex-direction: column;
+}
+.approval-bar .approval-card {
+  border-radius: 14px;
+  border-color: var(--line-strong, var(--border));
+  background: var(--bg-primary);
+  box-shadow: 0 12px 36px rgba(16, 24, 40, .18), 0 2px 8px rgba(16, 24, 40, .08);
+}
+.approval-card-header {
+  padding: 9px 12px;
+  font-size: var(--fs-base);
+  font-weight: 600;
+  background: var(--surface-sunken);
+  border-bottom: 1px solid var(--line-soft);
+}
+.approval-icon { font-size: var(--fs-base); }
+.approval-items { padding: 8px 10px; gap: 7px; max-height: 36vh; overflow: auto; }
+.approval-item { padding: 8px 9px; border-radius: 9px; }
+.approval-item-head { gap: 6px; }
+.approval-tool { font-size: var(--fs-sm); }
+.approval-desc { margin: 4px 0 2px; font-size: var(--fs-sm); line-height: 1.45; }
+.approval-args summary { padding: 2px 7px; font-size: var(--fs-xs); }
+.approval-actions { gap: 6px; margin-top: 6px; }
+.approval-actions button { padding: 5px 0; font-size: var(--fs-sm); border-radius: 7px; }
+.approval-followup {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 7px 12px 9px;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  border-top: 1px solid var(--line-soft);
+  cursor: pointer;
+}
+.approval-followup input { margin: 1px 0 0; flex: none; }
+.approval-followup span { min-width: 0; }
+.approval-card-header .approval-close { width: 22px; height: 22px; font-size: 16px; }
+@media (max-width: 720px) {
+  .chat-composer > .approval-bar {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    bottom: 92px;
+    width: auto;
+    max-height: 62vh;
+  }
+  .approval-items { max-height: 42vh; }
+}
+.approval-detail {
+  margin: 3px 0 2px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  word-break: break-word;
+}
+/* 审批 v3：去红色警告框，视觉与平台卡片一致 */
+.chat-composer > .approval-bar .approval-card {
+  border: 1px solid var(--line-soft);
+  border-radius: 22px;
+  background: var(--bg-primary);
+  box-shadow: 0 14px 38px rgba(16, 24, 40, .18), 0 2px 8px rgba(16, 24, 40, .06);
+}
+.chat-composer > .approval-bar .approval-card-header {
+  background: var(--surface-sunken);
+  border-bottom: 1px solid var(--line-soft);
+  color: var(--text-primary);
+}
+.chat-composer > .approval-bar .approval-item {
+  border-color: var(--line-soft);
+  background: var(--bg-primary);
+}
+.chat-composer > .approval-bar .approval-actions .btn-approve {
+  color: var(--text-primary);
+  border-color: var(--line-strong, var(--border));
+  background: var(--surface-sunken);
+  font-weight: 600;
+}
+.chat-composer > .approval-bar .approval-actions .btn-approve:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.chat-composer > .approval-bar .approval-actions .btn-approve.chosen {
+  background: var(--text-primary);
+  color: var(--bg-primary);
+  border-color: var(--text-primary);
+}
+.chat-composer > .approval-bar .approval-actions .btn-reject {
+  color: var(--text-secondary);
+  border-color: var(--line-soft);
+}
+.chat-composer > .approval-bar .approval-followup {
+  border-top-color: var(--line-soft);
+  background: var(--surface-sunken);
+}
+
+/* 审批卡内风险标签改成平台中性标签，不再用整块高饱和色 */
+.chat-composer > .approval-bar .risk-badge {
+  background: var(--surface-sunken-strong);
+  color: var(--text-secondary);
+  border: 1px solid var(--line-soft);
+  font-weight: 500;
+}
+.chat-composer > .approval-bar .risk-safe,
+.chat-composer > .approval-bar .risk-read,
+.chat-composer > .approval-bar .risk-write,
+.chat-composer > .approval-bar .risk-exec,
+.chat-composer > .approval-bar .risk-admin {
+  background: var(--surface-sunken-strong);
+  color: var(--text-secondary);
+  border: 1px solid var(--line-soft);
+}
+.chat-composer > .approval-bar .approval-icon {
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+}
+.approval-followup-note { color: var(--text-muted); }
+.chat-composer > .approval-bar { direction: ltr; text-align: left; }
+/* 更紧凑：同一信息只留一行，空状态不占高度 */
+.chat-composer > .approval-bar .approval-item { padding: 6px 8px; }
+.chat-composer > .approval-bar .approval-detail { margin: 2px 0; padding: 4px 7px; }
+.chat-composer > .approval-bar .approval-status {
+  min-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chat-composer > .approval-bar .approval-actions { margin-top: 5px; }
+.chat-composer > .approval-bar .approval-items { max-height: 30vh; }
+.chat-composer > .approval-bar .approval-skill {
+  margin: 2px 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+.skill-trust-grid {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  gap: 7px 12px;
+  font-size: var(--fs-sm);
+}
+.skill-trust-key { color: var(--text-muted); }
+.skill-trust-val { color: var(--text-primary); word-break: break-word; }
+.skill-mf-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 6px 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+}
+.skill-mf-row input[type="text"], .skill-mf-row input:not([type]) {
+  width: 260px;
+  padding: 5px 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+}
+.skill-mf-row input[type="number"] { width: 100px; padding: 5px 8px; border: 1px solid var(--line-soft); border-radius: 6px; background: var(--surface-sunken); color: var(--text-primary); }
+.skill-mf-check { justify-content: flex-start; }

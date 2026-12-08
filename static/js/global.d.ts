@@ -90,3 +90,12 @@ interface Window {
       { ok: true; value: any } | { ok: false; errors: string[] };
   };
 }
+
+
+/** xterm.js UMD 全局（static/vendor/xterm/xterm.js），只在浏览器加载后存在。 */
+declare const Terminal: any;
+
+interface Window {
+  /** 当前 xterm 实例，仅用于调试/测试；终端面板会覆盖。 */
+  __omniTerminal?: any;
+}

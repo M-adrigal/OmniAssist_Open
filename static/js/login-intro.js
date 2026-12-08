@@ -20,6 +20,11 @@
 (function () {
   'use strict';
 
+  /** querySelector 的 HTMLElement 版本：登录页几个节点要读 offset* / style。 */
+  function q(sel) {
+    return /** @type {HTMLElement|null} */ (document.querySelector(sel));
+  }
+
   var intro = document.getElementById('intro');
   if (!intro) return;
   // 给页面底部的兜底看：脚本确实跑起来了，别把覆盖层清掉
@@ -707,8 +712,8 @@
     // 卡片由「刚才 logo 落下的那一点」展开：落点就是卡片里品牌 logo 的中心。
     // 用 offset 累加而不是 getBoundingClientRect——卡片此刻还是 scale(.06)，
     // 矩形是缩过的，拿来当原点会让展开的起点落在卡片外面。
-    var card = document.querySelector('.login-container');
-    var slot = document.querySelector('.show-logo');
+    var card = q('.login-container');
+    var slot = q('.show-logo');
     if (card && slot) {
       var o = offsetIn(slot, card);
       card.style.setProperty('--zap-x', (o.x + slot.offsetWidth / 2) + 'px');
@@ -746,7 +751,7 @@
   // 给的是缩过的小方块；offset* 是布局值，不含 transform，缩放多少都不动。
   // 卡片挂在 body 的 flex 里（body 是 offsetParent），所以一层就够。
   function cardRect() {
-    var card = document.querySelector('.login-container');
+    var card = q('.login-container');
     if (!card) return null;
     return {
       left: card.offsetLeft,
@@ -819,8 +824,8 @@
   function fly() {
     if (finished) return;
 
-    var target = document.querySelector('.show-logo');
-    var card = document.querySelector('.login-container');
+    var target = q('.show-logo');
+    var card = q('.login-container');
     var cr = cardRect();
     if (!target || !cr) {
       reveal(true);

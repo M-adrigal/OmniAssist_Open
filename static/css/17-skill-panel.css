@@ -622,3 +622,214 @@
 .pick-chip .chip-badge.bg-teal   { background: #2fa89b; }
 .pick-chip .chip-badge.bg-purple { background: #7c6fd8; }
 .pick-chip .chip-badge.bg-pink   { background: #d96f9f; }
+
+/* 个人智能体编辑弹窗：统一字号阶梯 + 标签定宽对齐。
+   之前标签吃浏览器默认 16px、输入框 13px，标签比内容还大且长短不一 → 输入框参差。 */
+#modal-agent-edit .cfg-card { gap: 14px; }
+#modal-agent-edit .cfg-row { gap: 12px; }
+/* 标签：与说明文字同档（13px）、次要色、定宽，输入框左边缘才能对齐 */
+#modal-agent-edit .cfg-row > span {
+  flex: 0 0 76px;
+  font-size: var(--fs-base);
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+/* 提示词那行标签顶对齐，给一点上内边距与输入框首行文字对齐 */
+#modal-agent-edit .cfg-row[style*="flex-start"] > span { padding-top: 9px; }
+#modal-agent-edit .cfg-input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--fs-lg);
+  line-height: 1.5;
+}
+#modal-agent-edit .cfg-input::placeholder { color: var(--text-muted); }
+#modal-agent-edit .cfg-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+#modal-agent-edit textarea.cfg-input {
+  resize: vertical;
+  line-height: 1.6;
+  min-height: 168px;
+}
+
+/* 个人智能体行尾的编辑入口：只在 hover 时出现，不抢选中交互 */
+.agent-row-edit {
+  flex-shrink: 0;
+  margin-right: 6px;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity .15s;
+}
+.skill-row:hover .agent-row-edit,
+.agent-row-edit:focus { opacity: 1; }
+.agent-row-edit:hover { color: var(--accent); border-color: var(--accent); }
+
+/* ===== Skill 卡片 v2：自适应列宽 / 操作区固定底部 ===== */
+.skill-card-grid {
+  grid-template-columns: repeat(auto-fit, minmax(245px, 1fr));
+  gap: 14px;
+}
+.skill-card {
+  min-height: 178px;
+  padding: 13px 12px 11px;
+}
+.skill-card-desc {
+  -webkit-line-clamp: 3;
+  min-height: calc(var(--fs-sm) * 1.45 * 3);
+}
+.skill-card-actions {
+  margin-top: auto;
+  padding-top: 11px;
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+.skill-card-buttons {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+.skill-card-actions .btn-preview {
+  padding: 3px 8px;
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+.skill-card-actions .skill-toggle {
+  margin-left: auto;
+  flex: none;
+}
+.skill-card-actions .skill-uninstall {
+  color: var(--danger, #c62828);
+  border-color: color-mix(in srgb, var(--danger, #c62828) 35%, var(--border));
+}
+.skill-card-actions .skill-uninstall:hover {
+  background: color-mix(in srgb, var(--danger, #c62828) 8%, transparent);
+  border-color: var(--danger, #c62828);
+}
+.skill-trust-current {
+  margin: 0 0 9px;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+}
+.skill-trust-revoke { color: var(--danger, #c62828); }
+@media (max-width: 820px) {
+  .skill-card-grid { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+}
+@media (max-width: 680px) {
+  .skill-card-grid { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+}
+
+/* ===== 技能市场（SkillHub） ===== */
+.skill-hub-panel { display: flex; flex-direction: column; gap: 10px; }
+.skill-hub-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.skill-hub-input {
+  flex: 1 1 260px;
+  min-width: 180px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--fs-base);
+}
+.skill-hub-input:focus { outline: none; border-color: var(--accent); }
+.skill-hub-status { font-size: var(--fs-sm); color: var(--text-muted); min-height: 18px; }
+.skill-hub-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 10px;
+}
+.skill-hub-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--surface-sunken);
+  cursor: pointer;
+  transition: border-color .15s, transform .15s;
+}
+.skill-hub-card:hover { border-color: var(--accent); }
+.skill-hub-card-head { display: flex; gap: 10px; align-items: center; }
+.skill-hub-icon {
+  width: 36px; height: 36px;
+  flex: 0 0 auto;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 8px;
+  background: var(--bg-tertiary);
+  color: var(--text-muted);
+  font-weight: 600;
+  overflow: hidden;
+}
+.skill-hub-icon img { width: 100%; height: 100%; object-fit: cover; }
+.skill-hub-titlebox { display: flex; flex-direction: column; min-width: 0; }
+.skill-hub-name {
+  font-weight: 600;
+  font-size: var(--fs-base);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.skill-hub-pub {
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.skill-hub-desc {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  line-height: 1.55;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.skill-hub-meta {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  font-size: var(--fs-sm); color: var(--text-muted);
+}
+.skill-hub-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: auto; }
+.skill-hub-more { display: flex; justify-content: center; }
+.skill-hub-note { margin: 2px 0 0; font-size: var(--fs-sm); color: var(--text-muted); line-height: 1.5; }
+
+.hub-tag {
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: var(--fs-sm);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+}
+.hub-tag.ok { color: #2e7d32; }
+.hub-tag.paid { color: var(--warning); border: 1px solid var(--warning); background: transparent; }
+.hub-tag.key { color: var(--text-secondary); }
+.hub-tag.verified { color: var(--accent); }
+
+/* 详情弹窗 */
+.hub-detail { display: flex; flex-direction: column; gap: 10px; }
+.hub-detail-canonical { margin: 0; font-size: var(--fs-sm); color: var(--text-muted); }
+.hub-detail-meta { display: flex; flex-wrap: wrap; gap: 10px; font-size: var(--fs-sm); color: var(--text-muted); align-items: center; }
+.hub-detail-desc { margin: 0; line-height: 1.65; color: var(--text-primary); }
+.hub-detail h4 { margin: 6px 0 0; font-size: var(--fs-base); color: var(--text-secondary); }
+.hub-detail-list { margin: 0; padding-left: 18px; font-size: var(--fs-sm); color: var(--text-secondary); line-height: 1.7; }
+.hub-file-list code { font-size: var(--fs-sm); }
+.hub-size { color: var(--text-muted); margin-left: 6px; }
+.hub-detail-more, .hub-detail-src { margin: 0; font-size: var(--fs-sm); color: var(--text-muted); }
+.hub-detail-src a { color: var(--accent); }

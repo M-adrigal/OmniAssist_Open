@@ -24,11 +24,13 @@ function createAssistantContainer() {
           <span class="think-time"></span>
           <span class="think-toggle">▸</span>
         </div>
-        <div class="think-content"></div>
+        <div class="think-content"><div class="think-steps"></div></div>
       </div>
       <div class="tool-summary hidden"></div>
       <div class="stream-status hidden"></div>
       <div class="answer-area streaming-cursor"></div>
+      <div class="human-action-slot"></div>
+      <div class="assistant-images hidden"></div>
       <div class="output-files hidden"></div>
     </div>
   `;
@@ -42,17 +44,25 @@ function createAssistantContainer() {
     statusEl: div.querySelector('.stream-status'),
     thinkEl: div.querySelector('.think-area'),
     thinkContentEl: div.querySelector('.think-content'),
+    thinkStepsEl: div.querySelector('.think-steps'),
     thinkHeaderEl: div.querySelector('.think-header'),
     thinkStatusEl: div.querySelector('.think-status'),
     thinkTimeEl: div.querySelector('.think-time'),
     thinkToggleEl: div.querySelector('.think-toggle'),
-    thinkContent: '',
     thinkStartTime: null,
     thinkDone: false,
+    thinkSteps: 0,
+    reactSteps: [],
+    currentStep: null,
+    currentIteration: 0,
+    _reactPaintTimer: null,
+    thinkPaintAt: 0,
     toolSummaryEl: div.querySelector('.tool-summary'),
     answerEl: div.querySelector('.answer-area'),
+    imagesEl: div.querySelector('.assistant-images'),
     outputFilesEl: div.querySelector('.output-files'),
     answerContent: '',
+    hasImages: false,
     tools: [],
     hasTools: false,
   };
@@ -64,7 +74,7 @@ function createAssistantContainer() {
   });
 
   if (thinkShowsContent()) {
-    stream.thinkEl.classList.remove('hidden');
+    // 先只计时，不提前露出空白轨迹；第一段思考/第一个工具到了再显示
     stream.thinkStartTime = Date.now();
   }
 
@@ -81,6 +91,10 @@ function renderToolSummary(stream, tools) {
   if (!tools || tools.length === 0) return;
   stream.hasTools = true;
   stream.tools = tools;
+
+  // 实时思考区已经按「工具一行」展示过；这里仍渲染一份紧凑摘要供回归/无障碍
+  // 使用，但视觉上隐藏，避免同一次工具调用出现两套列表。
+  const hideSummary = !!(stream.thinkStepsEl && stream.thinkStepsEl.children.length > 0);
 
   const errorCount = tools.filter(t => t.error).length;
   const errorBadge = errorCount > 0 ? ` <span class="tool-error-badge">${errorCount} 个错误</span>` : '';
@@ -99,7 +113,7 @@ function renderToolSummary(stream, tools) {
             </div>
             <div class="tool-item-args">
               <span class="tool-item-label">参数：</span>
-              <code>${escapeHtml(JSON.stringify(t.arguments || {}, null, 2))}</code>
+              <code>${escapeHtml(thinkToolArgsSummary(t.arguments || {}))}</code>
             </div>
             <div class="tool-item-result">
               <span class="tool-item-label">结果：</span>
@@ -111,7 +125,7 @@ function renderToolSummary(stream, tools) {
       </div>
   `;
 
-  stream.toolSummaryEl.classList.remove('hidden');
+  stream.toolSummaryEl.classList.toggle('hidden', hideSummary);
 
   const header = stream.toolSummaryEl.querySelector('.tool-summary-header');
   const body = stream.toolSummaryEl.querySelector('.tool-summary-body');
@@ -130,7 +144,8 @@ function renderToolSummary(stream, tools) {
 
 // ===== 产出文件卡片（对话内可见可下载）=====
 const OUTPUT_TEXT_EXTS = ['txt','md','csv','json','xml','html','css','js','py','log','yaml','yml','ini','cfg','toml'];
-const OUTPUT_PREVIEW_EXTS = [...OUTPUT_TEXT_EXTS, 'png','jpg','jpeg','gif','bmp','svg','webp','ico','pdf'];
+// Word / Excel / PPT 走本地组件预览，别再只给「下载」
+const OUTPUT_PREVIEW_EXTS = [...OUTPUT_TEXT_EXTS, 'png','jpg','jpeg','gif','bmp','svg','webp','ico','pdf','docx','xlsx','pptx'];
 
 function outputFileIcon(ext) {
   const map = {
@@ -198,13 +213,28 @@ function _linkifyFileNames(root) {
       a.target = '_blank';
       a.rel = 'noopener';
       a.className = 'inline-file-link';
+      a.title = '点击预览';
       a.textContent = name;  // 仅展示文件名，不暴露 document_output/.../public_id 路径
+      // 正文里的文件名也走预览；下载仍可从卡片上的「下载」按钮走
+      a.addEventListener('click', (e) => {
+        if (!path) return;
+        e.preventDefault();
+        previewOutputFile(path, name);
+      });
       frag.appendChild(a);
       last = m.index + full.length;
     }
     if (last < txt.length) frag.appendChild(document.createTextNode(txt.slice(last)));
     tn.parentNode.replaceChild(frag, tn);
   }
+}
+
+function renderAssistantImages(stream, images) {
+  if (!stream || !stream.imagesEl || !images || !images.length) return;
+  stream.imagesEl.innerHTML = assistantImagesHtml(images);
+  stream.imagesEl.classList.remove('hidden');
+  stream.hasImages = true;
+  scrollToBottom();
 }
 
 function renderOutputFiles(stream, files) {
@@ -217,32 +247,70 @@ function renderOutputFiles(stream, files) {
     const ext = f.ext || '';
     const previewable = OUTPUT_PREVIEW_EXTS.includes(ext);
     const previewBtn = previewable
-      ? `<button class="of-preview" data-path="${escapeAttr(f.path)}" data-name="${escapeAttr(f.name)}">预览</button>` : '';
+      ? `<button type="button" class="of-preview" data-path="${escapeAttr(f.path)}" data-name="${escapeAttr(f.name)}" title="预览">预览</button>` : '';
     const sizeStr = formatFileSize(f.size);
     const meta = [ext ? ext.toUpperCase() : 'FILE', sizeStr].filter(Boolean).join(' · ');
-    return `<div class="output-file-card">
-      <span class="of-icon">${outputFileIcon(ext)}</span>
+    return `<div class="output-file-card of-card-clickable" data-path="${escapeAttr(f.path)}" data-name="${escapeAttr(f.name)}"
+      role="button" tabindex="0" title="点击预览">
+      <span class="of-icon" aria-hidden="true">${outputFileIcon(ext)}</span>
       <div class="of-info">
-        <a class="of-name of-name-link" href="/api/files/download?path=${encodeURIComponent(f.path)}" target="_blank" rel="noopener" title="点击下载">${escapeHtml(f.name)}</a>
-        <div class="of-meta">${escapeHtml(meta)}</div>
+        <a class="of-name of-name-link" href="/api/files/download?path=${encodeURIComponent(f.path)}" target="_blank" rel="noopener" title="点击预览">${escapeHtml(f.name)}</a>
+        <span class="of-meta">${escapeHtml(meta)}</span>
       </div>
       <div class="of-actions">
         ${previewBtn}
-        <a class="of-download" href="/api/files/download?path=${encodeURIComponent(f.path)}" target="_blank" rel="noopener">下载</a>
+        <a class="of-download" href="/api/files/download?path=${encodeURIComponent(f.path)}" target="_blank" rel="noopener" title="下载">下载</a>
       </div>
     </div>`;
   }).join('');
 
-  el.innerHTML = `<div class="output-files-header"><span class="of-title">📎 产出文件 (${files.length})</span></div>${cards}`;
+  // 单个文件不出标题行 —— 文件名本身已经说明一切；多文件才需要「这是一组」的提示
+  const head = files.length > 1
+    ? `<div class="output-files-head"><span class="of-title">产出文件</span><span class="of-count">${files.length}</span></div>`
+    : '';
+  el.innerHTML = head + cards;
   el.classList.remove('hidden');
 
   el.querySelectorAll('.of-preview').forEach(btn => {
     btn.addEventListener('click', () => previewOutputFile(btn.dataset.path, btn.dataset.name));
   });
+
+  // 整张卡片都可点：点了就预览。下载按钮是唯一例外 —— 用户明确点「下载」时
+  // 不能被他手指落在卡片上这件事改写成预览（事件冒泡会走到这里）。
+  el.querySelectorAll('.output-file-card.of-card-clickable').forEach(card => {
+    const path = card.dataset.path || '';
+    const name = card.dataset.name || '';
+    if (!path) return;
+    const hitAction = (target) => !!(target && target.closest('.of-actions'));
+    const openPreview = (e) => {
+      if (hitAction(e.target)) return;
+      if (e.type === 'click') e.preventDefault();   // 文件名是 <a href=download>，别让它跳下载
+      previewOutputFile(path, name);
+    };
+    card.addEventListener('click', openPreview);
+    card.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      if (hitAction(e.target)) return;
+      e.preventDefault();
+      previewOutputFile(path, name);
+    });
+  });
 }
 
-async function previewOutputFile(path, filename) {
+async function previewOutputFile(path, filename, sessionId, owner) {
+  // 预览只依赖文件路径：/api/files/preview 按项目根解析，跟"当前会话"无关。
+  // 旧实现会先 switchSession(文件所属会话) 再开坞，副作用是：
+  //   · 那个会话正在跑任务时，切换会把用户从当前上下文拽走，还可能因为
+  //     切换/重订阅互相干扰，预览压根没打开（2026-12-08 用户反馈）；
+  //   · 同一会话/同一工作区本来就能直接预览，跨会话也没必要替用户切走。
+  // 现在一律原地预览：不切会话、不动流式状态，只关掉文件库弹窗。
   const modal = $('#modal-cloud-files');
+  if (modal && !modal.classList.contains('hidden')) closeModal('modal-cloud-files');
+  // 优先用右侧预览坞：聊天区收窄、可多开标签；没有坞（旧页面缓存）时退回弹窗
+  if (typeof previewDockOpen === 'function' && $('#preview-dock')) {
+    previewDockOpen(path, filename);
+    return;
+  }
   if (!modal) {
     showToast('预览组件未加载', 'error');
     return;
@@ -263,13 +331,32 @@ async function previewOutputFile(path, filename) {
     const titleRow = `<div class="cloud-preview-head"><strong>${escapeHtml(filename)}</strong></div>`;
     const wrap = (inner) => `<div class="cloud-preview-panel">${backBtn}${titleRow}<div class="cloud-preview-content">${inner}</div></div>`;
 
+    // ---- 模型产出的 HTML：同源 iframe 交互渲染（脚本可跑、可访问主站接口） ----
+    if (data.type === 'html_interactive') {
+      // 路径按段编码但保留 '/' 分隔，交给 artifact 路由逐段还原
+      const rel = (data.path || '').split('/').map(encodeURIComponent).join('/');
+      body.innerHTML = wrap(
+        `<iframe src="/api/files/artifact/${rel}" class="preview-html-frame" title="${escapeAttr(filename)}"></iframe>`
+      );
+    }
     // ---- 文本预览（txt/md/json/py 等） ----
-    if (data.type === 'text') {
+    else if (data.type === 'text') {
       body.innerHTML = wrap(`<pre class="preview-code">${escapeHtml(data.content)}</pre>`);
     }
     // ---- CSV 表格预览 ----
     else if (data.type === 'csv_table') {
       body.innerHTML = wrap(`<p class="preview-meta">${data.rows} 行 × ${data.cols} 列</p><div class="preview-csv-scroll">${data.html}</div>`);
+    }
+    // ---- Word / Excel / PPT：本地组件渲染（失败退回服务端摘要） ----
+    else if (data.type === 'docx' || data.type === 'xlsx' || data.type === 'pptx') {
+      body.innerHTML = wrap(`<div class="pd-office-host cloud-office-host">
+        <div class="pd-state">正在渲染文档…</div></div>`);
+      const host = body.querySelector('.pd-office-host');
+      if (typeof renderOfficePreview === 'function') {
+        renderOfficePreview(host, data, path, filename);
+      } else if (host) {
+        host.innerHTML = '<div class="pd-state">预览组件未加载，请下载文件查看</div>';
+      }
     }
     // ---- docx 文本提取预览 ----
     else if (data.type === 'docx_text') {
@@ -316,12 +403,51 @@ function returnToFileList() {
 // ===== 敏感操作审批卡片 =====
 const RISK_LABELS = { safe: '安全', read: '只读', write: '写入', exec: '执行', admin: '管理员' };
 
+function markApprovalBarEnded(text) {
+  const bar = $('#approval-bar');
+  if (!bar) return;
+  bar.querySelectorAll('.approval-card').forEach(card => {
+    card.classList.add('approval-expired');
+    card.querySelectorAll('.approval-actions button').forEach(x => { x.disabled = true; });
+    const status = card.querySelector('.approval-status');
+    if (status) status.textContent = text || '任务已结束，审批已作废';
+    const close = card.querySelector('.approval-close');
+    if (close) close.textContent = '关闭';
+  });
+  // 保留卡片让用户看到原因，但不再接受任何审批提交。
+}
+
+/** 连接断了但任务还活着：卡片保持可点，只补一句说明。
+ *  默认配置（AGENT_STREAM_STOP_GRACE=0）下任务与 SSE 已经解耦，
+ *  断的往往只是「看的那根线」，审批在后台照旧等着。
+ */
+function markApprovalBarWaiting(text) {
+  const bar = $('#approval-bar');
+  if (!bar) return;
+  bar.querySelectorAll('.approval-card').forEach(card => {
+    if (card.classList.contains('approval-expired')) return;
+    card.classList.add('approval-stale');
+    const status = card.querySelector('.approval-status');
+    if (status && !status.textContent) status.textContent = text || '连接中断，审批仍然有效';
+  });
+}
+
 function renderApprovalCard(stream, parsed) {
   // 渲染到底部操作栏 #approval-bar（而非消息内）
   const bar = $('#approval-bar');
   if (!bar) return;
   // 防止重连重放时重复渲染同一分组
-  if (bar.querySelector('.approval-card[data-group="' + parsed.group_id + '"]')) return;
+  const existingCard = bar.querySelector('.approval-card[data-group="' + parsed.group_id + '"]');
+  if (existingCard) {
+    // 断线重连/刷新重放：之前可能被 EOF 标成「已作废」或「连接中断」，
+    // 这里恢复可操作状态，并把那条临时提示擦掉（否则会一直挂着吓人）。
+    existingCard.classList.remove('approval-expired');
+    existingCard.classList.remove('approval-stale');
+    const _st = existingCard.querySelector('.approval-status');
+    if (_st && /连接中断/.test(_st.textContent || '')) _st.textContent = '';
+    existingCard.querySelectorAll('.approval-actions button').forEach(x => { x.disabled = false; });
+    return;
+  }
 
   bar.classList.remove('hidden');
 
@@ -350,27 +476,61 @@ function renderApprovalCard(stream, parsed) {
           <span class="approval-tool">${escapeHtml(it.tool)}</span>
           <span class="risk-badge risk-${escapeHtml(risk)}">${RISK_LABELS[risk] || risk}</span>
         </div>
-        <div class="approval-desc">${escapeHtml(it.desc || '')}</div>
+        ${it.skill ? `<div class="approval-skill">Skill：${escapeHtml(it.skill.name || '')} v${escapeHtml(String(it.skill.version || 1))}${it.skill_summary ? ' · ' + escapeHtml(it.skill_summary) : ''}</div>` : ''}
+        ${it.detail ? `<div class="approval-detail">${escapeHtml(it.detail)}</div>`
+          : `<div class="approval-desc">${escapeHtml(it.desc || '')}</div>`}
         ${argsBlock}
         <div class="approval-actions">
+          <button class="btn-reject" data-dec="reject">拒绝</button>
           <button class="btn-skip" data-dec="skip">跳过</button>
           <button class="btn-approve" data-dec="approve">允许</button>
-          <button class="btn-reject" data-dec="reject">拒绝</button>
         </div>
         <div class="approval-status"></div>
       </div>`;
   });
 
+  const skillItems = (parsed.items || []).filter(it => it.skill && it.skill.name);
+  const skillName = skillItems.length ? skillItems[0].skill.name : '';
   card.innerHTML = `
     <div class="approval-card-header">
-      <span class="approval-icon">⚠️</span>
-      <span>检测到敏感操作，需要你确认</span>
+      <span class="approval-icon" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+      </span>
+      <span>需要你的确认</span>
+      <button type="button" class="approval-close" title="关闭并结束本轮" aria-label="关闭并结束本轮">×</button>
     </div>
-    <div class="approval-items">${itemsHtml}</div>`;
+    <div class="approval-items">${itemsHtml}</div>
+    ${skillItems.length ? `<label class="approval-followup">
+      <input type="checkbox" id="approval-trust-${escapeAttr(parsed.group_id || '')}" data-approval-trust="1" checked>
+      <span>信任「${escapeHtml(skillName)}」当前版本<span class="approval-followup-note">（之后不再逐次询问；代码更新后重新确认）</span></span>
+    </label>` : ''}
+    ${((parsed.items || []).some(it => !String(it.tool || '').startsWith('terminal_')
+        && !/^(delete_|install_|restart_)/.test(String(it.tool || ''))))
+      ? `<label class="approval-followup">
+      <input type="checkbox" id="approval-scope-${escapeAttr(parsed.group_id || '')}" data-approval-scope="1">
+      <span>后续同类操作也允许<span class="approval-followup-note">（删除/安装/联网/终端/密钥除外）</span></span>
+    </label>` : ''}`;
   bar.appendChild(card);
 
   const sid = parsed.session_id;
   const gid = parsed.group_id;
+
+  function dismissApprovalCard() {
+    const anyCard = /** @type {any} */ (card);
+    if (anyCard._expireTimer) clearTimeout(anyCard._expireTimer);
+    card.remove();
+    if (!bar.querySelector('.approval-card')) bar.classList.add('hidden');
+  }
+
+  function endTask() {
+    if (!sid) { dismissApprovalCard(); return; }
+    fetch(`/api/chat/stop/${encodeURIComponent(sid)}`, { method: 'POST' })
+      .catch(() => {})
+      .finally(dismissApprovalCard);
+  }
+
+  const closeBtn = card.querySelector('.approval-close');
+  if (closeBtn) closeBtn.addEventListener('click', endTask);
 
   // 每项三个按钮：点击即单项提交并执行
   card.querySelectorAll('.approval-item').forEach(item => {
@@ -387,12 +547,24 @@ function renderApprovalCard(stream, parsed) {
         const res = await fetch(`/api/chat/${sid}/approve`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ group_id: gid, decisions: [{ item_id: itemId, decision: dec }] }),
+          body: JSON.stringify({
+            group_id: gid,
+            decisions: [{ item_id: itemId, decision: dec }],
+            scope: !!(card.querySelector('[data-approval-scope]') && card.querySelector('[data-approval-scope]').checked),
+            trust_skill: !!(card.querySelector('[data-approval-trust]') && card.querySelector('[data-approval-trust]').checked),
+          }),
         });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
           if (status) status.textContent = '提交失败：' + (err.detail || res.status);
-          btns.forEach(x => { x.disabled = false; });
+          if (res.status === 404 || res.status === 409) {
+            card.classList.add('approval-expired');
+            card.querySelectorAll('.approval-actions button').forEach(x => { x.disabled = true; });
+            const close = card.querySelector('.approval-close');
+            if (close) close.textContent = '关闭';
+          } else {
+            btns.forEach(x => { x.disabled = false; });
+          }
           return;
         }
         const label = dec === 'skip' ? '已跳过' : dec === 'approve' ? '已允许' : '已拒绝';
@@ -409,13 +581,64 @@ function renderApprovalCard(stream, parsed) {
   });
 }
 
+/** 「参考了 N 条记忆」：默认收起，点开看具体条目。
+ *  这是记忆唯一在对话里可见的痕迹 —— 没有它，用户只能猜记忆到底有没有生效。 */
+function buildMemoryTraceNode(trace) {
+  const used = Number((trace && trace.used) || 0);
+  if (!used) return null;
+  const wrap = document.createElement('div');
+  wrap.className = 'mem-trace';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'mem-trace-toggle';
+  btn.innerHTML = `<span>参考了 ${used} 条记忆</span><span class="mem-trace-arrow">▸</span>`;
+  const list = document.createElement('div');
+  list.className = 'mem-trace-list hidden';
+  (trace.items || []).forEach(it => {
+    const row = document.createElement('div');
+    row.className = 'mem-trace-item';
+    const tag = document.createElement('span');
+    tag.className = 'mem-trace-tag';
+    tag.textContent = it.section || '记忆';
+    const txt = document.createElement('span');
+    txt.className = 'mem-trace-text';
+    txt.textContent = it.content || '';
+    row.appendChild(tag);
+    row.appendChild(txt);
+    list.appendChild(row);
+  });
+  btn.addEventListener('click', () => {
+    const hidden = list.classList.toggle('hidden');
+    const arrow = btn.querySelector('.mem-trace-arrow');
+    if (arrow) arrow.textContent = hidden ? '▸' : '▾';
+  });
+  wrap.appendChild(btn);
+  wrap.appendChild(list);
+  return wrap;
+}
+
+function mountMemoryTrace(bodyEl, trace) {
+  if (!bodyEl || bodyEl.querySelector('.mem-trace')) return;
+  const node = buildMemoryTraceNode(trace);
+  if (!node) return;
+  const before = bodyEl.querySelector('.assistant-images, .output-files');
+  bodyEl.insertBefore(node, before || null);
+}
+
 function updateApprovalCardResolved(stream, parsed) {
-  // 底部审批栏也响应 resolved 事件并隐藏
+  // 底部审批栏：**只收起这一组自己的卡片**。
+  //
+  // 旧实现是 `bar.innerHTML = ''` 整栏清空 + 600ms 延时。断线重连/刷新时
+  // 事件是整段回放的：先渲染 A 组的卡片、A 组 resolved（挂一个 600ms 后清空
+  // 整栏的定时器），紧接着回放到 B 组的 approval_required 把 B 的卡片建出来，
+  // 600ms 后定时器一响，B 的卡片被一起抹掉 —— 用户看到的就是「审批弹出来，
+  // 我什么都没点，它自己消失了」，而后台其实还在等 B 组确认。
   const bar = $('#approval-bar');
   const card = bar?.querySelector('.approval-card[data-group="' + parsed.group_id + '"]');
   if (card) {
     setTimeout(() => {
-      if (bar) { bar.classList.add('hidden'); bar.innerHTML = ''; }
+      if (card.parentNode) card.parentNode.removeChild(card);
+      if (bar && !bar.querySelector('.approval-card')) bar.classList.add('hidden');
     }, 600);
     return;
   }
@@ -438,52 +661,304 @@ function updateApprovalCardResolved(stream, parsed) {
   });
   const hint = legacyCard.querySelector('.approval-hint');
   if (hint) hint.textContent = '已确认，正在继续...';
-  card.querySelectorAll('button').forEach(b => b.disabled = true);
+  // 注意：这里原来写的是 card.querySelectorAll(...)，但走这条分支时 card 是
+  // 上面那个 null（说明底部栏里没有这张卡）—— 一进历史卡片分支就抛
+  // TypeError，后面的状态更新全废。禁用按钮的对象应该是 legacyCard 自己。
+  legacyCard.querySelectorAll('button').forEach(b => { b.disabled = true; });
 }
 
-function renderApprovalSkipped(stream, parsed) {
-  const container = stream.container;
-  if (!container) return;
-  const card = document.createElement('div');
-  card.className = 'approval-skipped';
-  let itemsHtml = '';
-  (parsed.items || []).forEach(it => {
-    itemsHtml += `<li><b>${escapeHtml(it.tool)}</b>：${escapeHtml(it.desc || '')}</li>`;
-  });
-  card.innerHTML = `
-    <div class="skipped-head"><span>⏩</span><span>${escapeHtml(parsed.reason || '本会话为「完全访问权限」，敏感操作直接执行')}</span></div>
-    <ul>${itemsHtml}</ul>`;
-  container.appendChild(card);
-  scrollToBottom();
+
+
+// 思考/执行过程用「分步摘要」渲染，不把整段代码/工具参数塞进 DOM。
+// 旧实现每来一个 thought token 就 split 全量文本并重建 innerHTML，20KB 的页面代码
+// 会产生几十万个节点，Chrome 渲染进程能涨到数 GB —— 这就是卡死的直接原因。
+function thinkToolLabel(name) {
+  const n = String(name || '');
+  if (n === 'run_command' || n === 'terminal_run' || n === 'terminal_write') return '运行命令';
+  if (n === 'read_text') return '读取文件';
+  if (n.startsWith('save_')) return '写入文件';
+  if (n === 'web_search') return '搜索';
+  return '调用工具';
 }
 
-function updateThinkArea(stream) {
-  if (!thinkShowsContent()) return;
+/** 小图标统一用内联 SVG：不依赖字体，深浅色都能跟着 currentColor 走。 */
+function thinkIconSvg(kind) {
+  const paths = {
+    thought: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>',
+    terminal: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/>',
+    read: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/>',
+    save: '<path d="M12 3v12m0 0l-4-4m4 4l4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
+    search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>',
+    tool: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.2 2.2-2.8-2.8z"/>',
+  };
+  return `<svg class="think-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" `
+    + `stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">`
+    + `${paths[kind] || paths.tool}</svg>`;
+}
 
-  if (stream.thinkEl.classList.contains('hidden')) {
-    stream.thinkEl.classList.remove('hidden');
+function thinkToolIcon(name) {
+  const n = String(name || '');
+  if (n === 'run_command' || n === 'terminal_run' || n === 'terminal_write') return thinkIconSvg('terminal');
+  if (n === 'read_text') return thinkIconSvg('read');
+  if (n.startsWith('save_')) return thinkIconSvg('save');
+  if (n === 'web_search') return thinkIconSvg('search');
+  return thinkIconSvg('tool');
+}
+
+function thinkToolArgsSummary(args) {
+  const a = args || {};
+  if (a.filename) {
+    return String(a.filename) + (a.content ? ` · ${String(a.content).length} 字符` : '');
   }
+  if (a.command) {
+    const c = String(a.command).replace(/\s+/g, ' ').trim();
+    return c.length > 120 ? c.slice(0, 120) + '…' : c;
+  }
+  const s = JSON.stringify(a);
+  return s.length > 160 ? s.slice(0, 160) + '…' : s;
+}
 
+function thinkStepHtml(label, summary, detail, state, icon) {
+  const hasDetail = !!(detail && detail.trim());
+  return `<div class="think-step${hasDetail ? ' has-detail' : ''}">
+    <span class="think-step-icon">${icon || (label === '思考' ? thinkIconSvg('thought') : thinkIconSvg('tool'))}</span>
+    <span class="think-step-text"><b>${escapeHtml(label)}</b>${summary ? ' · ' + escapeHtml(summary) : ''}</span>
+    <span class="think-step-state">${escapeHtml(state || '')}</span>
+    ${hasDetail ? `<div class="think-step-detail">${escapeHtml(detail)}</div>` : ''}
+  </div>`;
+}
+
+function renderCompactThinkRows(thought, tools) {
   let html = '';
-  const lines = stream.thinkContent.split('\n');
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    html += `<div class="think-line">${escapeHtml(line)}</div>`;
-  }
-  stream.thinkContentEl.innerHTML = html;
-  stream.thinkContentEl.scrollTop = stream.thinkContentEl.scrollHeight;
+  const first = String(thought || '').split('\n').find(l => l.trim());
+  if (first) html += thinkStepHtml('思考', first.length > 180 ? first.slice(0, 180) + '…' : first.trim(), '', '');
+  (tools || []).forEach(t => {
+    const detail = thinkToolArgsSummary(t.arguments || {}) + (t.result ? '\n\n结果：' + String(t.result).slice(0, 400) : '');
+    html += thinkStepHtml(thinkToolLabel(t.name), thinkToolArgsSummary(t.arguments || {}),
+      detail, t.error ? '失败' : '完成');
+  });
+  return html;
+}
 
-  scrollToBottom();
+const REACT_STEP_TEXT_CAP = 12000;
+
+function markReactStepStart(stream, iteration) {
+  const n = Number(iteration) > 0 ? Number(iteration) : 0;
+  if (!n) return;
+  if (stream.currentStep && stream.currentStep.iteration !== n) {
+    const prevState = stream.currentStep.el.querySelector('.react-step-state');
+    if (prevState && prevState.textContent === '思考中') prevState.textContent = '已完成';
+  }
+  stream.currentIteration = n;
+}
+
+function ensureReactStep(stream, iteration) {
+  const n = Number(iteration) > 0 ? Number(iteration) : (stream.currentIteration || (stream.currentStep && stream.currentStep.iteration) || 1);
+  const found = (stream.reactSteps || []).find(s => s.iteration === n);
+  if (found) return found;
+
+  if (stream.currentStep && stream.currentStep.iteration !== n) {
+    const prevState = stream.currentStep.el.querySelector('.react-step-state');
+    if (prevState && prevState.textContent === '思考中') prevState.textContent = '已完成';
+  }
+  const el = document.createElement('section');
+  el.className = 'react-step';
+  el.dataset.iteration = String(n);
+  el.innerHTML = `
+    <div class="react-step-head">
+      <span class="react-step-icon">${thinkIconSvg('thought')}</span>
+      <span class="react-step-no">思考</span>
+      <span class="react-step-state">思考中</span>
+      <span class="react-step-toggle" aria-hidden="true"></span>
+    </div>
+    <div class="react-thought"></div>
+    <div class="react-tools"></div>`;
+  stream.thinkStepsEl.appendChild(el);
+  const step = {
+    iteration: n,
+    el,
+    thoughtEl: el.querySelector('.react-thought'),
+    toolsEl: el.querySelector('.react-tools'),
+    stateEl: el.querySelector('.react-step-state'),
+    text: '',
+    tools: [],
+  };
+  stream.reactSteps.push(step);
+  stream.currentStep = step;
+  stream.thinkSteps = stream.reactSteps.length;
+  if (!stream.thinkStartTime) stream.thinkStartTime = Date.now();
+  // 第一帧把消息带进视口；之后只在轨迹框内部滚动，不再拽动整个会话。
+  if (stream.reactSteps.length === 1) scrollToBottom();
+  stream.thinkEl.classList.remove('hidden');
+  stream.thinkStatusEl.textContent = '执行中';
+  stream.thinkTimeEl.textContent = stream.thinkSteps + ' 步';
+  return step;
+}
+
+/** 轨迹自己的滚动条滚到底，不碰会话滚动条。 */
+function scrollThinkToBottom(stream) {
+  const el = stream && stream.thinkContentEl;
+  if (!el || el.classList.contains('collapsed')) return;
+  el.scrollTop = el.scrollHeight;
+}
+
+function paintReactThought(step) {
+  if (!step || !step.thoughtEl) return;
+  const text = step.text.length > REACT_STEP_TEXT_CAP
+    ? '…' + step.text.slice(-REACT_STEP_TEXT_CAP)
+    : step.text;
+  step.thoughtEl.textContent = text;
+}
+
+/** 思考不再是「一行一条摘要」：同一轮的 reasoning token 追加到同一个步骤的正文里。 */
+/**
+ * 历史消息的 ReAct 轨迹：按 iteration 把「该轮思考 + 工具调用」归到同一步。
+ * 旧消息没有 thought_steps / tools.iteration 时仍走 renderCompactThinkRows。
+ */
+function renderReactTraceHtml(thoughtSteps, tools) {
+  const map = new Map();
+  const get = (n) => {
+    const key = Number(n) > 0 ? Number(n) : 1;
+    if (!map.has(key)) map.set(key, { n: key, text: '', tools: [] });
+    return map.get(key);
+  };
+  (thoughtSteps || []).forEach((text, i) => {
+    get(i + 1).text = String(text || '');
+  });
+  (tools || []).forEach(t => {
+    get(t && t.iteration).tools.push(t || {});
+  });
+  return Array.from(map.values()).sort((a, b) => a.n - b.n).map(step => {
+    const failed = step.tools.some(t => t.error);
+    const text = step.text.length > REACT_STEP_TEXT_CAP
+      ? '…' + step.text.slice(-REACT_STEP_TEXT_CAP)
+      : step.text;
+    const rows = step.tools.map(t => {
+      const summary = thinkToolArgsSummary(t.arguments || {});
+      const detail = summary + (t.result ? '\n\n结果：' + String(t.result).slice(0, 400) : '');
+      return thinkStepHtml(thinkToolLabel(t.name), summary, detail, t.error ? '失败' : '完成', thinkToolIcon(t.name));
+    }).join('');
+    return `<section class="react-step">
+      <div class="react-step-head">
+        <span class="react-step-icon">${thinkIconSvg('thought')}</span>
+        <span class="react-step-no">思考</span>
+        <span class="react-step-state">${failed ? '有失败' : '已完成'}</span>
+        <span class="react-step-toggle" aria-hidden="true"></span>
+      </div>
+      ${text ? `<div class="react-thought">${escapeHtml(text)}</div>` : ''}
+      ${rows ? `<div class="react-tools">${rows}</div>` : ''}
+    </section>`;
+  }).join('');
+}
+
+function appendThoughtChunk(stream, chunk, iteration) {
+  if (!thinkShowsContent()) return;
+  const step = ensureReactStep(stream, iteration);
+  step.text += String(chunk || '');
+  if (step.text.length > REACT_STEP_TEXT_CAP * 2) {
+    step.text = step.text.slice(-REACT_STEP_TEXT_CAP * 2);
+  }
+  const now = Date.now();
+  stream.thinkPaintAt = stream.thinkPaintAt || 0;
+  if (now - stream.thinkPaintAt < 120) {
+    if (!stream._reactPaintTimer) {
+      stream._reactPaintTimer = setTimeout(() => {
+        stream._reactPaintTimer = null;
+        paintReactThought(stream.currentStep);
+        stream.thinkPaintAt = Date.now();
+        scrollThinkToBottom(stream);
+      }, 120);
+    }
+    return;
+  }
+  stream.thinkPaintAt = now;
+  paintReactThought(step);
+  scrollThinkToBottom(stream);
+}
+
+function addReactTool(stream, parsed) {
+  const step = ensureReactStep(stream, parsed.iteration);
+  const tool = {
+    id: parsed.id || '',
+    name: parsed.name,
+    arguments: parsed.arguments || {},
+    result: null,
+    error: false,
+  };
+  const summary = thinkToolArgsSummary(tool.arguments);
+  const detail = summary;
+  const row = document.createElement('div');
+  row.className = 'think-step react-tool has-detail';
+  row.dataset.toolName = tool.name;
+  if (tool.id) row.dataset.toolId = tool.id;
+  row.innerHTML = `<span class="think-step-icon">${thinkToolIcon(tool.name)}</span>
+    <span class="think-step-text"><b>${escapeHtml(thinkToolLabel(tool.name))}</b>${summary ? ' · ' + escapeHtml(summary) : ''}</span>
+    <span class="think-step-state">运行中</span>
+    <div class="think-step-detail">${escapeHtml(detail)}</div>`;
+  step.toolsEl.appendChild(row);
+  step.tools.push(tool);
+  tool._el = row;
+  if (step.stateEl) step.stateEl.textContent = '调用工具';
+  stream.tools.push(tool);
+  stream.hasTools = true;
+  stream.thinkSteps = stream.reactSteps.length;
+  scrollThinkToBottom(stream);
+  return tool;
+}
+
+function updateReactTool(stream, parsed) {
+  let tool = null;
+  if (parsed.id) {
+    tool = (stream.tools || []).find(t => t.id === parsed.id) || null;
+  }
+  if (!tool) {
+    // 旧后端不带 id：按「同名且尚未完成」匹配，至少不会把所有同名调用都改掉
+    for (let i = (stream.tools || []).length - 1; i >= 0; i--) {
+      const t = stream.tools[i];
+      if (t.name === parsed.name && t.result === null) { tool = t; break; }
+    }
+  }
+  if (!tool || !tool._el) return;
+  tool.result = parsed.content || '';
+  tool.skipped = !!parsed.skipped;
+  tool.error = !tool.skipped && (tool.result.startsWith('[沙箱执行失败]') ||
+               tool.result.startsWith('[沙箱执行超时]') ||
+               tool.result.startsWith('[沙箱异常]') ||
+               tool.result.startsWith('[工具执行异常]'));
+  const state = tool._el.querySelector('.think-step-state');
+  const detail = tool._el.querySelector('.think-step-detail');
+  if (state) state.textContent = tool.skipped ? '已跳过' : (tool.error ? '失败' : '完成');
+  tool._el.classList.toggle('error', !!tool.error);
+  tool._el.classList.toggle('skipped', !!tool.skipped);
+  if (detail) {
+    detail.textContent = thinkToolArgsSummary(tool.arguments || {})
+      + (tool.result ? '\n\n结果：' + String(tool.result).slice(0, 400) : '');
+  }
+  const step = (stream.reactSteps || []).find(s => s.tools.indexOf(tool) >= 0);
+  if (step && step.stateEl) {
+    const failed = step.tools.some(t => t.error);
+    step.stateEl.textContent = failed ? '有失败' : '已完成';
+  }
 }
 
 function finalizeThinkArea(stream) {
   if (!stream.thinkStartTime || stream.thinkDone) return;
   stream.thinkDone = true;
+  if (stream._reactPaintTimer) {
+    clearTimeout(stream._reactPaintTimer);
+    stream._reactPaintTimer = null;
+  }
+  (stream.reactSteps || []).forEach(step => {
+    paintReactThought(step);
+    if (step.stateEl && step.stateEl.textContent === '思考中') step.stateEl.textContent = '已完成';
+  });
 
   const elapsed = ((Date.now() - stream.thinkStartTime) / 1000).toFixed(2);
-  stream.thinkStatusEl.textContent = `已思考（${elapsed}s）`;
-  stream.thinkTimeEl.textContent = '';
-
+  const toolCount = (stream.tools || []).length;
+  stream.thinkStatusEl.textContent = toolCount
+    ? `已执行 ${stream.reactSteps.length} 步（${elapsed}s）`
+    : `已思考（${elapsed}s）`;
+  stream.thinkTimeEl.textContent = toolCount ? `${toolCount} 次工具调用` : '';
   stream.thinkContentEl.classList.add('collapsed');
   stream.thinkToggleEl.textContent = '▸';
 }
@@ -510,6 +985,7 @@ function handleStreamEvent(stream, parsed) {
   // 悬浮头像只关心「在干什么」这一层，翻译在 11c-bot-avatar.js 里
   botAvatarFloatFromEvent(parsed);
   if (parsed.type === 'error') {
+    markApprovalBarEnded('任务异常结束，审批已作废');
     // 不要把已输出的正文覆盖掉 —— 用户最在意的往往不是"出错了"，
     // 而是"我刚看到的回答没了"。有正文就在后面追加一段中断说明；
     // 正文为空时才把说明当正文显示。
@@ -531,6 +1007,20 @@ function handleStreamEvent(stream, parsed) {
   // 检测到工具调用异常提前结束。
   // 以前这个事件**前端完全不处理**，于是循环防护把任务掐断时，用户看到的是
   // 回答戛然而止且没有任何解释。普通提示随正文出现即收起，warn 类常驻。
+  if (parsed.type === 'human_action') {
+    // 兼容旧连接：不再渲染操作卡，正文就是全部信息。
+    return null;
+  }
+  if (parsed.type === 'heartbeat') {
+    // 模型长时间不吐 token 时后端每 10s 发一条；只更新进度提示，不碰正文。
+    const text = (parsed.content || '').trim();
+    if (text && !stream.answerContent && !stream.statusWarn) {
+      stream.statusEl.textContent = text;
+      stream.statusEl.classList.remove('hidden', 'warn');
+      scrollToBottom();
+    }
+    return null;
+  }
   if (parsed.type === 'status') {
     const text = (parsed.content || '').trim();
     if (text) {
@@ -543,36 +1033,21 @@ function handleStreamEvent(stream, parsed) {
     }
     return null;
   }
+  if (parsed.type === 'step_start') {
+    markReactStepStart(stream, parsed.iteration);
+    return null;
+  }
   if (parsed.type === 'thought') {
-    if (!stream.thinkStartTime) stream.thinkStartTime = Date.now();
-    stream.thinkContent += parsed.content;
-    updateThinkArea(stream);
+    appendThoughtChunk(stream, parsed.content, parsed.iteration);
     return null;
   }
   if (parsed.type === 'tool_call') {
-    if (!stream.thinkStartTime) stream.thinkStartTime = Date.now();
-    stream.tools.push({
-      name: parsed.name,
-      arguments: parsed.arguments || {},
-      result: null,
-      error: false,
-    });
-    stream.hasTools = true;
-    stream.thinkContent += `\n\u8c03\u7528\u5de5\u5177: ${parsed.name}\n\u53c2\u6570: ${JSON.stringify(parsed.arguments, null, 2)}\n`;
-    updateThinkArea(stream);
+    addReactTool(stream, parsed);
     return null;
   }
   if (parsed.type === 'tool_result') {
-    const tool = stream.tools.find(t => t.name === parsed.name && t.result === null);
-    if (tool) {
-      tool.result = parsed.content || '';
-      tool.error = tool.result.startsWith('[\u6c99\u7bb1\u6267\u884c\u5931\u8d25]') ||
-                   tool.result.startsWith('[\u6c99\u7bb1\u6267\u884c\u8d85\u65f6]') ||
-                   tool.result.startsWith('[\u6c99\u7bb1\u5f02\u5e38]') ||
-                   tool.result.startsWith('[\u5de5\u5177\u6267\u884c\u5f02\u5e38]');
-    }
-    stream.thinkContent += `\u5de5\u5177\u7ed3\u679c: ${parsed.content || '(\u7a7a)'}\n`;
-    updateThinkArea(stream);
+    updateReactTool(stream, parsed);
+    scrollThinkToBottom(stream);
     return null;
   }
   if (parsed.type === 'approval_required') {
@@ -584,7 +1059,7 @@ function handleStreamEvent(stream, parsed) {
     return null;
   }
   if (parsed.type === 'approval_skipped') {
-    renderApprovalSkipped(stream, parsed);
+    // 完全访问权限只跳过审批，不生成提示卡；后端事件保留用于审计。
     return null;
   }
   if (parsed.type === 'tool_summary') {
@@ -592,9 +1067,11 @@ function handleStreamEvent(stream, parsed) {
     return null;
   }
   if (parsed.type === 'files_created') {
+    renderAssistantImages(stream, parsed.images);
     renderOutputFiles(stream, parsed.files);
     // 记录本会话已产出文件：文件名 -> 路径，用于把助手消息中的文件名转成下载链接
     (parsed.files || []).forEach(f => { if (f && f.name && f.path) _sessionFiles.set(f.name, f.path); });
+    if (typeof previewDockOnFilesChanged === 'function') previewDockOnFilesChanged(parsed.files);
     _linkifyFileNames(stream.answerEl);
     return null;
   }
@@ -611,8 +1088,13 @@ function handleStreamEvent(stream, parsed) {
     return null;
   }
   if (parsed.type === 'done') {
+    markApprovalBarEnded('任务已结束，审批已作废');
+    if (parsed.memory) {
+      try { mountMemoryTrace(stream.container.querySelector('.message-body'), parsed.memory); }
+      catch (e) { /* 记忆痕迹渲染失败不影响收尾 */ }
+    }
     stream.answerEl.classList.remove('streaming-cursor');
-    if (!stream.answerContent) {
+    if (!stream.answerContent && !stream.hasImages) {
       stream.answerEl.textContent = parsed.content || '(\u65e0\u54cd\u5e94)';
     }
     if (stream.thinkStartTime && !stream.thinkDone) {
@@ -659,7 +1141,19 @@ async function readSSEStream(res, stream) {
     }
   }
 
-  // 流结束但没有显式 done 事件
+  // 流结束但没有显式 done 事件：先看任务还在不在，别一律判「审批作废」。
+  // 默认 AGENT_STREAM_STOP_GRACE=0 时后台任务与这条 SSE 是解耦的 ——
+  // 断的经常只是连接（切会话、代理断流、刷新），任务还在等用户点确认。
+  // 旧实现无条件 markApprovalBarEnded，用户切回来看到的是一张灰掉/失效的卡片，
+  // 提交按钮全禁用，只能刷新页面才有机会恢复。
+  const _sid = state.streamingSessionId || state.subscribingSessionId;
+  const _info = _sid ? state.taskStatuses[_sid] : null;
+  const _alive = !!(_info && (_info.status === 'running' || _info.status === 'waiting_approval'));
+  if (_alive) {
+    markApprovalBarWaiting('连接中断，正在重连；审批仍然有效');
+  } else {
+    markApprovalBarEnded('连接已结束，审批已作废');
+  }
   stream.answerEl.classList.remove('streaming-cursor');
   if (!stream.answerContent) {
     stream.answerEl.textContent = '(\u65e0\u54cd\u5e94)';
@@ -669,3 +1163,20 @@ async function readSSEStream(res, stream) {
 
 // ===== 订阅正在运行的后台任务（用于切换 session 后重连） =====
 
+
+
+// 思考/执行步骤用事件委托：实时行和历史行共用同一套展开逻辑。
+document.addEventListener('click', (e) => {
+  // 点「思考」这一行：只收这一轮的推理正文，工具行留着（工具本身还有用）
+  const head = e.target && e.target.closest ? e.target.closest('.react-step-head') : null;
+  if (head) {
+    const step = head.closest('.react-step');
+    if (step) {
+      const collapsed = step.classList.toggle('collapsed');
+      head.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    }
+    return;
+  }
+  const row = e.target && e.target.closest ? e.target.closest('.think-step.has-detail') : null;
+  if (row) row.classList.toggle('expanded');
+});

@@ -22,3 +22,7 @@ sqlite-web>=0.8.0
 # 跨进程共享状态（审批 / 信任模式）。只在设置 REDIS_URL 时用到；
 # 没配或没装时自动退回进程内存储（单 worker 够用，多 worker 必须配）。
 redis>=5.0.0
+
+# Agent 浏览器 / 应用 WebSocket：CDP 与应用代理都依赖
+# 运行时还需要本机安装 Chrome/Chromium；Docker 终端不是 pip 依赖，见 deploy.md 5.1。
+websockets>=12.0

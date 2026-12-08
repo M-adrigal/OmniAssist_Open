@@ -15,6 +15,7 @@ import json
 import os
 import re
 from agent.logger import get_logger
+from agent import skill_manifest as _manifest
 
 logger = get_logger("skill")
 
@@ -270,7 +271,8 @@ class Skill:
     """
 
     def __init__(self, name, description, instructions, path="",
-                 scripts=None, is_system=True, skill_id=None, from_db=False):
+                 scripts=None, is_system=True, skill_id=None, from_db=False,
+                 manifest=None, version=1, code_hash="", manifest_error=""):
         self.name = name
         self.description = description
         self.instructions = instructions  # SKILL.md 正文（不含 frontmatter）
@@ -282,6 +284,11 @@ class Skill:
         # 不能再用 skill_id 是否为 None 判断来源 —— 老记录没有 id，
         # 会和磁盘技能混为一谈（2026-10-27 工具注册丢失事故）。
         self.from_db = from_db
+        # sidecar 能力清单：不是 SKILL.md 的一部分，其它系统可忽略。
+        self.manifest = manifest or {}
+        self.version = int(version or 1)
+        self.code_hash = str(code_hash or "")
+        self.manifest_error = str(manifest_error or "")
 
     @classmethod
     def from_folder(cls, skill_path: str, is_system: bool = True) -> "Skill":
@@ -330,10 +337,14 @@ class Skill:
                     except ValueError as e:
                         logger.warning(f"跳过脚本 {fname}: {e}")
 
+        manifest, _merr = _manifest.load_manifest(
+            skill_path, name, content, scripts)
         return cls(
             name=name, description=description,
             instructions=instructions, path=skill_path,
-            scripts=scripts, is_system=is_system
+            scripts=scripts, is_system=is_system,
+            manifest=manifest, version=manifest.get("version", 1),
+            code_hash=manifest.get("code_hash", ""), manifest_error=_merr,
         )
 
     @classmethod
@@ -372,11 +383,24 @@ class Skill:
         except (json.JSONDecodeError, TypeError):
             pass
 
+        raw_manifest = {}
+        try:
+            if row.get("manifest_json"):
+                raw_manifest = json.loads(row.get("manifest_json") or "{}")
+        except (json.JSONDecodeError, TypeError):
+            raw_manifest = {}
+        if not raw_manifest:
+            raw_manifest = _manifest.default_manifest(name, content, scripts)
+        else:
+            raw_manifest = _manifest.normalize_manifest(raw_manifest, skill_name=name)
+        manifest = _manifest.attach_hash(raw_manifest, content, scripts)
         return cls(
             name=name, description=description,
             instructions=instructions, path="",
             scripts=scripts, is_system=False,
-            skill_id=row.get("id"), from_db=True
+            skill_id=row.get("id"), from_db=True,
+            manifest=manifest, version=manifest.get("version", 1),
+            code_hash=manifest.get("code_hash", ""),
         )
 
     def build_context(self) -> str:
@@ -397,6 +421,10 @@ class Skill:
             "is_system": self.is_system,
             "scripts_count": len(self.scripts),
             "script_names": [s.name for s in self.scripts],
+            "version": self.version,
+            "code_hash": self.code_hash,
+            "manifest": self.manifest,
+            "manifest_error": self.manifest_error,
         }
 
 
@@ -520,6 +548,9 @@ class SkillRegistry:
         except Exception:
             user_dir = os.path.join(os.path.dirname(__file__), "skills", "user", str(user_id))
         if not os.path.isdir(user_dir):
+            # 目录整个没了（如用户被删除）：内存里的磁盘技能也要一起清掉，
+            # 否则模型会继续拿着已经不存在的技能上下文和工具。
+            self._prune_missing_fs_skills(user_id, set())
             return []
 
         loaded = []
@@ -535,6 +566,16 @@ class SkillRegistry:
                 # 不传染给脚本，用户上传的脚本就会被 _classify_skill_risk 当成系统技能，
                 # 结果是 exec 级代码被标成 read 级、且免审批。
                 skill = Skill.from_folder(skill_path, is_system=False)
+                # 存量技能首次加载时补 sidecar（SKILL.md 不动），让版本/能力
+                # 从这次开始可追踪；之后用户信任的是固定版本。
+                try:
+                    if not os.path.isfile(_manifest.manifest_path(skill_path)):
+                        _manifest.save_manifest(skill_path, skill.manifest,
+                                                skill_md=open(os.path.join(skill_path, "SKILL.md"),
+                                                              encoding="utf-8").read(),
+                                                scripts=skill.scripts)
+                except Exception:
+                    pass
 
                 if user_id not in self._user_skills:
                     self._user_skills[user_id] = {}
@@ -544,7 +585,28 @@ class SkillRegistry:
             except ValueError as e:
                 logger.warning(f"跳过用户技能 {folder}: {e}")
 
+        # 磁盘上已经没有的「磁盘来源」技能要清掉。
+        # 否则：Agent 用 delete_user_skill 删掉技能（或用户手工删目录）后，
+        # 内存里那份还留着，`load_user_skills` 合并时又因为「不是 from_db」
+        # 被原样保留 —— 模型继续看到已删除的技能、继续注册它的工具，
+        # 只有重启服务或在前端点一次启停才会消失（2026-12-03 用户反馈
+        # 「删除要刷新/重启才生效」）。这里按本次扫描结果做 prune。
+        self._prune_missing_fs_skills(user_id, set(loaded))
+
         return loaded
+
+    def _prune_missing_fs_skills(self, user_id: int, seen: set):
+        """删掉内存里「来自磁盘、但这轮扫描没看到」的缓存技能。"""
+        pool = self._user_skills.get(user_id) or {}
+        gone = [
+            name for name, skill in pool.items()
+            if not getattr(skill, "from_db", False) and name not in seen
+        ]
+        for name in gone:
+            pool.pop(name, None)
+            logger.info(f"移除已消失的用户技能(user={user_id}): {name}")
+        if gone and not pool:
+            self._user_skills.pop(user_id, None)
 
     # ---- 查询 ----
 
@@ -636,12 +698,17 @@ class SkillRegistry:
 
     def build_context(self, user_id: int = None,
                       disabled_names: set = None,
-                      skip_names: set = None) -> str:
+                      skip_names: set = None,
+                      focus_names: set = None) -> str:
         """构建技能上下文，用于注入系统提示词
 
         Args:
             user_id: 用户 ID
             disabled_names: 被禁用的技能名称集合
+            skip_names: 本轮显式勾选的技能（由调用方单独全文注入，这里跳过避免重复）
+            focus_names: 本轮要**全文**注入的技能名。给了这个参数时，其余技能只给
+                一行「名字—描述」索引（保住可发现性，token 从 ~750 降到 ~200）。
+                None 表示兼容旧行为：全部全文注入。
 
         Returns:
             str: 技能上下文字符串
@@ -651,6 +718,7 @@ class SkillRegistry:
             return ""
 
         skip = skip_names or set()
+        focus = focus_names
         parts = ["\n# 可用技能\n"]
         # 技能说明是「参考资料」，不是最高指令。用户写的 SKILL.md 在这里排得很靠后，
         # 位置越靠后模型越容易当命令执行 —— 必须明确它不能覆盖上面的工具与安全规则。
@@ -660,8 +728,13 @@ class SkillRegistry:
             "当用户任务匹配某技能描述时，请遵循其指令执行。\n"
         )
         injected = 0
+        index_lines = []
         for name, skill in skills.items():
             if name in skip:
+                continue
+            # 按需模式：非聚焦技能只留一行索引，全文只给聚焦的那 1–2 个。
+            if focus is not None and name not in focus:
+                index_lines.append(f"- {name}：{(skill.description or '').strip()[:60]}")
                 continue
             body = skill.build_context()
             # 单个技能说明不设上限时，一份长 SKILL.md 就能吃掉整个上下文，
@@ -671,7 +744,11 @@ class SkillRegistry:
             parts.append(body)
             parts.append("")
             injected += 1
-        if injected == 0:
+        if index_lines:
+            parts.append("本轮可能用到的其他技能（需要用其详细指令时，请说明要查哪个技能）：")
+            parts.extend(index_lines)
+            parts.append("")
+        if injected == 0 and not index_lines:
             return ""
         return "\n".join(parts)
 

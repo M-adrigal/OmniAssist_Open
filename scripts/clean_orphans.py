@@ -15,7 +15,7 @@
 
 `NULL` **不是孤儿**，在多处是"平台级"的正常语义：
 
-  - `model_providers.owner_user_id IS NULL` = 平台内置供应商（8 个内置厂商全靠它识别）
+  - `model_providers.owner_user_id IS NULL` = 平台内置供应商（内置厂商全靠它识别）
   - `model_configs.user_id IS NULL`         = 平台级模型配置
 
 所以本脚本只处理 `IS NOT NULL 且 NOT IN users` 的行，**绝不碰 NULL**。

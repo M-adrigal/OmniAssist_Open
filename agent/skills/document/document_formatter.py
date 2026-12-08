@@ -271,10 +271,28 @@ def _add_page_number(run):
     run._r.append(fldChar2)
 
 
+def _section_text(section_data):
+    """兼容 content / text 两种字段名。
+
+    模型和外部调用方常把标题/正文写成 ``{"type":"heading","text":"..."}``；
+    旧实现只读 ``content``，于是标题段落被建成空文本，最后文件里只剩表格和图片。
+    两种名字都接受，已有调用方不需要改。
+    """
+    if not isinstance(section_data, dict):
+        return ""
+    content = section_data.get("content")
+    if content is not None and str(content) != "":
+        return str(content)
+    return str(section_data.get("text") or "")
+
+
 def _add_heading(doc, section_data, default_font, default_para, warnings):
     """添加标题"""
     level = section_data.get("level", 1)
-    content = section_data.get("content", "")
+    content = _section_text(section_data)
+    if not content.strip():
+        warnings.append("标题段落缺少 content/text，已跳过")
+        return
     heading = doc.add_heading(content, level=level)
 
     font_spec = section_data.get("font")
@@ -290,7 +308,10 @@ def _add_heading(doc, section_data, default_font, default_para, warnings):
 def _add_paragraph(doc, section_data, default_font, default_para, warnings):
     """添加段落，支持内联 runs（混合格式）"""
     runs = section_data.get("runs")
-    content = section_data.get("content", "")
+    content = _section_text(section_data)
+    if not (runs and isinstance(runs, list)) and not content.strip():
+        warnings.append("正文段落缺少 content/text，已跳过")
+        return
 
     p = doc.add_paragraph()
     font_spec = section_data.get("font")
@@ -418,7 +439,8 @@ def _add_list(doc, section_data, default_font, default_para, warnings):
                 "lower_roman": f"{_to_roman(idx + 1).lower()}.",
             }
             prefix = prefix_map.get(style, f"{idx + 1}.")
-            run = p.add_run(f"{prefix} {item}")
+            text = item.get("text", "") if isinstance(item, dict) else item
+            run = p.add_run(f"{prefix} {text}")
         else:
             bullet_map = {
                 "bullet": "\u2022",
@@ -427,7 +449,8 @@ def _add_list(doc, section_data, default_font, default_para, warnings):
                 "dash": "\u2013",
             }
             bullet = bullet_map.get(style, "\u2022")
-            run = p.add_run(f"{bullet} {item}")
+            text = item.get("text", "") if isinstance(item, dict) else item
+            run = p.add_run(f"{bullet} {text}")
 
         _apply_font(run, section_data.get("font"), default_font)
         _apply_paragraph_format(p, section_data.get("paragraph"), default_para)

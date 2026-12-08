@@ -52,8 +52,12 @@
   inset: 0;
   border-radius: var(--av-bg-radius, 0);
   background: var(--av-bg-color, transparent);
-  /* 浅色主题下白底落在浅色展台上会看不见边界，补一条极淡内描边 */
-  box-shadow: inset 0 0 0 1px rgba(127, 127, 127, 0.18);
+  /* 不在方框上画内描边：形象轮廓是不规则气泡，宿主却是方框，
+     1px 内描边会从气泡外面露出一圈直角边（用户反馈「形象有框线」）。
+     背景形状本身已经足够表达边界，浅色下也不要再用描边补。 */
+  box-shadow: none;
+  border: 0;
+  outline: none;
   pointer-events: none;
 }
 
@@ -88,6 +92,16 @@
    这个框没有换来任何信息。也不做缩放：缩放会让引擎的朝外姿态跟着抖。 */
 .welcome-logo.has-bot-avatar {
   cursor: pointer;
+  border: 0;
+  outline: none;
+  background: transparent;
+  box-shadow: none;
+}
+.welcome-logo.has-bot-avatar canvas,
+.bot-avatar-host canvas {
+  border: 0;
+  outline: none;
+  background: transparent;
 }
 
 /* ===== 执行态悬浮头像 =====

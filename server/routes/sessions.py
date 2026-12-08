@@ -12,8 +12,13 @@ from server.database import (
     rename_session as db_rename_session,
     delete_session as db_delete_session,
     search_sessions as db_search_sessions,
+    set_session_pinned as db_set_session_pinned,
+    set_session_archived as db_set_session_archived,
+    set_session_order as db_set_session_order,
+    count_workspace_sessions as db_count_workspace_sessions,
+    delete_workspace as db_delete_workspace,
 )
-from server.trust_store import trust_store
+from server.stores.trust import trust_store
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
 
@@ -59,8 +64,21 @@ def create_session(body: SessionCreate = None, request: Request = None):
     # 标题长度限制
     if len(title) > MAX_TITLE_LENGTH:
         raise HTTPException(status_code=400, detail=f"标题过长，最大允许 {MAX_TITLE_LENGTH} 字符")
-    s = db_create_session(sid, user_id, title)
-    return {"id": s["id"], "title": s["title"], "created_at": s["created_at"]}
+    try:
+        s = db_create_session(sid, user_id, title,
+                              workspace_id=(body.workspace_id if body else None))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    # 工作区与 session 解耦：首会话用同名真实目录；共享工作区用符号链接别名。
+    try:
+        project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        from agent.session_files import link_session_workspace
+        link_session_workspace(project_root, str(user["public_id"]), sid,
+                               s.get("workspace_id") or sid, title)
+    except Exception:
+        pass
+    return {"id": s["id"], "title": s["title"], "created_at": s["created_at"],
+            "workspace_id": s.get("workspace_id") or sid}
 
 
 @router.get("/{session_id}/context-usage", response_model=dict)
@@ -166,7 +184,7 @@ def switch_session_model(session_id: str, body: dict, request: Request):
     用户在这个会话里试一下 A，不该影响他所有新对话。
     entry_id 传 null 表示回落到用户默认 / 平台默认。
     """
-    from server import model_store as ms
+    from server.stores import model as ms
     user = get_current_user(request)
     if not user:
         raise HTTPException(status_code=401, detail="未登录")
@@ -202,6 +220,52 @@ def switch_session_model(session_id: str, body: dict, request: Request):
     }
 
 
+@router.put("/{session_id}/pin", response_model=dict)
+def pin_session(session_id: str, body: dict, request: Request):
+    """置顶/取消置顶。只改列表顺序，不动 updated_at。"""
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="未登录")
+    _load_owned_session(session_id, user)
+    pinned = (body or {}).get("pinned")
+    if not isinstance(pinned, bool):
+        raise HTTPException(status_code=400, detail="pinned 必须是布尔值")
+    if not db_set_session_pinned(session_id, user["db_id"], pinned):
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return {"id": session_id, "pinned": pinned}
+
+
+@router.put("/order", response_model=dict)
+def order_sessions(body: dict, request: Request):
+    """手动排序：按传入的会话 id 顺序写 sort_order。"""
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="未登录")
+    ids = (body or {}).get("ids")
+    if not isinstance(ids, list):
+        raise HTTPException(status_code=400, detail="ids 必须是数组")
+    if len(ids) > 1000:
+        raise HTTPException(status_code=400, detail="一次最多 1000 个会话")
+    if not db_set_session_order(user["db_id"], ids):
+        raise HTTPException(status_code=500, detail="排序保存失败")
+    return {"success": True, "count": len(ids)}
+
+
+@router.put("/{session_id}/archive", response_model=dict)
+def archive_session(session_id: str, body: dict, request: Request):
+    """归档/取消归档；只影响侧栏筛选，不删消息。"""
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="未登录")
+    _load_owned_session(session_id, user)
+    archived = (body or {}).get("archived")
+    if not isinstance(archived, bool):
+        raise HTTPException(status_code=400, detail="archived 必须是布尔值")
+    if not db_set_session_archived(session_id, user["db_id"], archived):
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return {"id": session_id, "archived": archived}
+
+
 @router.put("/{session_id}", response_model=dict)
 def rename_session(session_id: str, body: SessionRename, request: Request = None):
     user = get_current_user(request) if request else None
@@ -221,30 +285,62 @@ def delete_session(session_id: str, request: Request = None):
     user = get_current_user(request) if request else None
     if not user:
         raise HTTPException(status_code=401, detail="未登录")
-    _load_owned_session(session_id, user)
+    s = _load_owned_session(session_id, user)
+    wid = s.get("workspace_id") or session_id
+    wkind = s.get("workspace_kind") or "single"
     if not db_delete_session(session_id):
         raise HTTPException(status_code=404, detail="会话不存在")
 
-    # 连带删除该会话上传的图片等附件。
-    # 图片只存于磁盘（会话历史里没有副本），会话删了不清理就会变成孤儿文件：
-    # 用户以为删干净了，实际还躺在服务器上。
+    # 解耦后删除 session **不删工作区**：共享工作区可能还有别的会话。
+    # 只清本会话的 v1 抽屉、历史上传和共享别名链接；独立工作区目录保留到
+    # 工作区显式删除或清理任务处理。
     try:
         project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        upload_dir = os.path.join(project_root, "document_output", str(user["public_id"]), "uploads", session_id)
-        # 归属校验必须以「本人目录」为界，只判「在 document_output 内」不够：
-        # 若该目录被替换成指向他人产出目录的符号链接，rmtree 会顺着链接删掉他人整个目录。
+        from agent.session_files import session_dir, workspace_dir
+        drawer = session_dir(project_root, str(user["public_id"]), session_id)
+        alias = workspace_dir(project_root, str(user["public_id"]), session_id)
+        legacy_uploads = os.path.join(
+            project_root, "document_output", str(user["public_id"]), "uploads", session_id)
         user_root = os.path.realpath(os.path.join(project_root, "document_output", str(user["public_id"])))
-        if os.path.islink(upload_dir):
-            # 是链接就只摘链接，绝不递归删链接目标
-            os.unlink(upload_dir)
-        else:
-            real_dir = os.path.realpath(upload_dir)
+        for target in (drawer, legacy_uploads):
+            if os.path.islink(target):
+                os.unlink(target)
+                continue
+            real_dir = os.path.realpath(target)
             if real_dir.startswith(user_root + os.sep) and os.path.isdir(real_dir):
                 shutil.rmtree(real_dir)
+        # 共享别名只摘链接；项目工作区目录保留。
+        if os.path.islink(alias):
+            os.unlink(alias)
+        # 单会话的隐藏工作区没有 UI 入口，最后一个会话删除时一并清理，
+        # 否则 workspaces 表与目录会永久残留。项目工作区不在这里删。
+        if wkind == "single" and db_count_workspace_sessions(wid, user["db_id"]) == 0:
+            db_delete_workspace(wid, user["db_id"], force=False)
+            canonical = workspace_dir(project_root, str(user["public_id"]), wid)
+            if os.path.islink(canonical):
+                os.unlink(canonical)
+            else:
+                real_dir = os.path.realpath(canonical)
+                if real_dir.startswith(user_root + os.sep) and os.path.isdir(real_dir):
+                    shutil.rmtree(real_dir)
     except Exception as e:
         # 清理失败不阻断会话删除（会话已删成功），但要留痕便于排查
         import logging
-        logging.getLogger(__name__).warning(f"[SESSION] 删除会话附件失败 session={session_id}: {e}")
+        logging.getLogger(__name__).warning(f"[SESSION] 删除会话文件抽屉失败 session={session_id}: {e}")
+
+    # 关掉该会话的浏览器 page / 终端 PTY，避免 Chrome 和容器进程随删除会话泄漏。
+    try:
+        from server.browser_manager import browser_close_tool
+        browser_close_tool(_user_id=user["db_id"], _public_id=user["public_id"],
+                           _session_id=session_id)
+    except Exception:
+        pass
+    try:
+        from server.terminal_manager import terminal_close_tool
+        terminal_close_tool(_user_id=user["db_id"], _public_id=user["public_id"],
+                            _session_id=session_id, _tab="")
+    except Exception:
+        pass
 
     # 清理会话的信任模式状态
     try:

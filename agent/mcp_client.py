@@ -239,7 +239,7 @@ class MCPClient:
             return None
         if status >= 400:
             # 这里只描述事实（401、响应头里声明了什么），不猜原因。
-            # 「401 意味着令牌错了还是要浏览器授权」由 server/mcp_diagnose 判。
+            # 「401 意味着令牌错了还是要浏览器授权」由 server/mcp/diagnose.py 判。
             detail = _short(body, 200)
             raise MCPError(
                 f"MCP 服务返回 HTTP {status}{('：' + detail) if detail else ''}",
@@ -388,7 +388,7 @@ def probe(url: str, token: str = "", timeout: float = CONNECT_TIMEOUT,
 
     `observe` 是这次连接在 HTTP 层的事实（状态码、授权声明、是否带了凭据）。
     **本函数不做解释**：「401 表示要授权还是要填令牌」由
-    `server.mcp_diagnose.classify()` 判。传输层只管把事实拿全，产品语义留在
+    `server.mcp.diagnose.classify()` 判。传输层只管把事实拿全，产品语义留在
     server 层，这样 agent 层不依赖 Web 侧的任何东西。
     """
     import time

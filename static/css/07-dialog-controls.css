@@ -444,6 +444,16 @@
   border-radius: var(--radius);
 }
 
+.preview-html-frame {
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: #fff;
+}
+
 /* CSV 表格预览样式 */
 .preview-csv-table th {
   background: var(--bg-tertiary);

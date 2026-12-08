@@ -1,0 +1,247 @@
+/* 23-settings-hub.css — 统一设置弹窗（左分类导航 + 右内容舞台）
+
+   形态参照 dsh：一个弹窗内切分类、不跳窗。旧弹窗的 .modal-content 节点
+   被搬进 .hub-panel，这里用 .hub-embedded 抹掉它自身的圆角/阴影/固定宽高，
+   让它像原生内容块；事件绑定跟着节点走，配置逻辑一行不改。 */
+
+/* 层级降一档：用户管理→编辑用户、MCP→密钥/配置清单等嵌套弹窗同为 z-index 200，
+   新弹窗在 DOM 里最靠后会盖住它们。降到 180，让嵌套弹窗正常浮上来。 */
+#modal-settings-hub { z-index: 180; }
+
+/* 设置弹窗降到了 180，但输入卡右下角的模型切换按钮 .btn-model 是 196，
+   会浮在弹窗上面（截图里「deepseek-flash Max」压住温度值）。普通弹窗 200 能盖住它，
+   这里够不到，于是把按钮压到 179 —— 仍在弹窗遮罩之下，又高于聊天区其余内容。 */
+body:has(#modal-settings-hub:not(.hidden)) .btn-model { z-index: 179; }
+
+#modal-settings-hub .settings-hub {
+  /* 加宽到 1100：舞台变宽后一行四张卡片每张约 200px，不再挤。
+     仍留 calc(100vw - 48px) 上限，窄屏自动收窄。 */
+  width: min(1100px, calc(100vw - 48px));
+  height: min(720px, calc(100vh - 48px));
+  max-height: none;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  overflow: hidden;
+}
+
+/* ===== 左侧分类导航 ===== */
+.settings-hub .hub-nav {
+  flex: 0 0 218px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 20px 12px;
+  background: var(--bg-secondary);
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+}
+.hub-nav .hub-title {
+  margin: 0 8px 16px;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.hub-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-base);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background .15s, color .15s;
+}
+.hub-nav-item { position: relative; }
+.hub-nav-item svg { flex-shrink: 0; }
+/* 未确认的记忆候选：导航项右侧一个小圆点（不抢主操作） */
+.hub-dot {
+  width: 7px;
+  height: 7px;
+  margin-left: auto;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.hub-dot.hidden { display: none; }
+.hub-nav-item:hover { background: var(--bg-hover); color: var(--text-primary); }
+.hub-nav-item.active {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.hub-nav-spacer { flex: 1 1 auto; min-height: 16px; }
+.hub-nav-item.hub-nav-logout { color: var(--danger); }
+.hub-nav-item.hub-nav-logout:hover { background: var(--bg-hover); }
+
+/* ===== 右侧内容舞台 ===== */
+.settings-hub .hub-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.hub-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 24px 12px;
+}
+.hub-header h3 {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.hub-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 24px 24px;
+}
+.hub-panel { display: none; }
+.hub-panel.active { display: block; }
+
+/* 搬进来的旧弹窗内容：抹掉弹窗外壳样式，变成舞台内的普通内容块 */
+.hub-panel .hub-embedded {
+  width: 100% !important;
+  max-width: none !important;
+  height: auto !important;
+  max-height: none !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+  animation: none !important;
+  overflow: visible !important;
+  background: transparent !important;
+}
+/* 旧弹窗的 header 在这里重复（舞台已有分类标题），隐藏它 */
+.hub-panel .hub-embedded > .modal-header { display: none; }
+.hub-panel .hub-embedded > .modal-body {
+  padding: 4px 0 20px;
+  overflow: visible;
+}
+
+/* 各弹窗的控件样式多用 #modal-xxx 作作用域（如 16-model-config.css）。
+   内容节点搬进舞台后脱离了那个祖先，选择器不再命中 → input/select 退回浏览器
+   默认的白底黑字。这里在 hub 作用域补一份等价规则，把所有内嵌控件拉回主题；
+   不改动原弹窗文件，独立弹窗路径照旧。 */
+.hub-panel .hub-embedded input[type="text"],
+.hub-panel .hub-embedded input[type="password"],
+.hub-panel .hub-embedded input[type="number"],
+.hub-panel .hub-embedded input[type="email"],
+.hub-panel .hub-embedded input[type="url"],
+.hub-panel .hub-embedded select,
+.hub-panel .hub-embedded textarea {
+  padding: 8px 10px;
+  font-size: var(--fs-base);
+  font-family: inherit;
+  border-radius: 7px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+  outline: none;
+  transition: border-color var(--transition), box-shadow var(--transition);
+}
+.hub-panel .hub-embedded input:focus,
+.hub-panel .hub-embedded select:focus,
+.hub-panel .hub-embedded textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.12);
+}
+.hub-panel .hub-embedded input:disabled,
+.hub-panel .hub-embedded select:disabled {
+  background: var(--bg-secondary);
+  color: var(--text-muted);
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+/* ===== 占位面板 ===== */
+.hub-placeholder {
+  padding: 48px 24px;
+  text-align: center;
+  color: var(--text-muted);
+}
+.hub-placeholder h4 {
+  margin: 0 0 8px;
+  font-size: var(--fs-lg);
+  color: var(--text-primary);
+}
+.hub-placeholder p {
+  margin: 0 0 20px;
+  font-size: var(--fs-base);
+  line-height: 1.7;
+}
+.hub-placeholder-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+}
+
+@media (max-width: 720px) {
+  #modal-settings-hub .settings-hub { flex-direction: column; }
+  .settings-hub .hub-nav {
+    flex: 0 0 auto;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 10px;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+  .hub-nav .hub-title, .hub-nav-spacer { display: none; }
+  .hub-nav-item { width: auto; }
+}
+
+/* 技能/智能体内嵌后舞台比原弹窗窄（约 694px），5 列会把卡片挤到 128px。
+   这里降到 4 列，每列约 165px，和原弹窗的卡片宽度接近。 */
+.hub-panel .hub-embedded .skill-card-grid {
+  /* 设置页舞台宽度会随视口变化：用自适应列宽，窄屏至少保证一张可读卡片，
+     不再固定 4 列把卡片压成 97px。 */
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+}
+@media (max-width: 680px) {
+  .hub-panel .hub-embedded .skill-card-grid { grid-template-columns: 1fr; }
+}
+
+/* 应用联网白名单（管理员） */
+.appnet-panel { max-width: 760px; padding: 4px 2px 24px; }
+.appnet-hint { margin: 0 0 12px; color: var(--text-secondary); font-size: var(--fs-sm); line-height: 1.6; }
+.appnet-textarea {
+  width: 100%; min-height: 260px; box-sizing: border-box; resize: vertical;
+  padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--bg-secondary); color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.7;
+}
+.appnet-textarea:focus { outline: none; border-color: var(--accent); }
+.appnet-actions { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
+.appnet-status { font-size: var(--fs-sm); color: var(--text-muted); }
+.appnet-note { margin: 14px 0 0; color: var(--text-muted); font-size: var(--fs-xs); line-height: 1.6; }
+
+.appnet-scopes { height: 110px; margin-top: 8px; }
+
+/* MCP 配置清单的行号列与正文必须逐行对齐；通用 textarea 规则会改字号/内边距，
+   这里把清单正文拉回编辑器自己的固定行高与内边距。 */
+.hub-panel .hub-embedded textarea.mcp-cfg-text {
+  padding: 10px 12px;
+  font-size: var(--fs-sm);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  line-height: 20px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+
+.appnet-egress-head { display: flex; align-items: center; gap: 10px; margin: 16px 0 8px; }
+.appnet-egress-list { max-height: 220px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+.appnet-egress-row { display: grid; grid-template-columns: 80px 100px 1fr 46px 1fr; gap: 8px; padding: 5px 8px; font-size: var(--fs-xs); border-bottom: 1px solid var(--line-soft); }
+.appnet-egress-row.bad { color: var(--danger, #e06c75); }
+.appnet-egress-target { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

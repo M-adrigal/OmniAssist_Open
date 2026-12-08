@@ -21,7 +21,9 @@ function ttsSettingsRender() {
   const list = $('#tts-voice-list');
   if (!list) return;
   ttsRefreshVoices();
-  const voices = _ttsVoices.slice();
+  // 只列中文音色：这台机器的语音包里混着英/日/法等语言，全列出来用户根本找不到中文，
+  // 误选了外语念中文会变成一串怪音。zh / zh-CN / zh_TW 都算中文。
+  const voices = _ttsVoices.filter(v => /^zh(-|_|$)/i.test(v.lang || ''));
   const current = typeof ttsChineseVoice === 'function' ? ttsChineseVoice() : null;
   const curId = current ? ttsVoiceKey(current) : '';
 
@@ -71,15 +73,22 @@ function ttsSettingsRender() {
   }
 }
 
+// 朗读内容有两处宿主：独立弹窗、内嵌在设置舞台里。判断「是否露出给用户」
+// 不能只看 #modal-tts 的 hidden —— 内嵌后那个弹窗只是空壳，永远是 hidden。
+function ttsSettingsVisible() {
+  const modal = $('#modal-tts');
+  if (modal && !modal.classList.contains('hidden')) return true;
+  const hub = $('#modal-settings-hub');
+  return !!(hub && !hub.classList.contains('hidden')
+    && hub.querySelector('.hub-panel[data-panel="tts"].active'));
+}
+
 function ttsSettingsOpen() {
   ttsSettingsRender();
   openModal('modal-tts');
   // 语音包首次加载可能晚于打开动作，补一次重绘
   if (!_ttsVoices.length) {
-    setTimeout(() => {
-      const modal = $('#modal-tts');
-      if (modal && !modal.classList.contains('hidden')) ttsSettingsRender();
-    }, 800);
+    setTimeout(() => { if (ttsSettingsVisible()) ttsSettingsRender(); }, 800);
   }
 }
 
@@ -117,7 +126,13 @@ function ttsPreviewVoice(v) {
       b.textContent = '停止';
     }
   });
-  speechSynthesis.speak(u);
+  // Chrome 的 speechSynthesis：cancel() 之后紧接着 speak() 会被丢弃，点了没声音。
+  // 必须让 cancel 真正生效后再念；同时 resume 兜底被浏览器自动暂停的队列。
+  setTimeout(() => {
+    if (_ttsPreviewId !== id) return;   // 期间又点了别的/关了面板，就别念了
+    speechSynthesis.resume();
+    speechSynthesis.speak(u);
+  }, 120);
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -142,19 +157,19 @@ document.addEventListener('DOMContentLoaded', () => {
   // 必须捕获阶段——冒泡到 document 时关闭按钮自己的监听已经把弹窗藏了，
   // 那时再看 hidden 就以为「本来就没开」，试听会漏停。
   document.addEventListener('click', (e) => {
-    const modal = $('#modal-tts');
-    if (!modal || modal.classList.contains('hidden')) return;
-    if (e.target.closest('#modal-tts .modal-close, #modal-tts .modal-overlay')) ttsStopPreview();
+    if (!ttsSettingsVisible()) return;
+    // 独立弹窗的 X / 遮罩，或设置弹窗的 X / 遮罩 / 切到别的分类，都算「离开朗读」
+    if (e.target.closest('#modal-tts .modal-close, #modal-tts .modal-overlay,'
+      + ' #modal-settings-hub .modal-close, #modal-settings-hub .modal-overlay,'
+      + ' #modal-settings-hub .hub-nav-item[data-cat]:not([data-cat="tts"])')) ttsStopPreview();
   }, true);
   document.addEventListener('keydown', (e) => {
-    const modal = $('#modal-tts');
-    if (e.key === 'Escape' && modal && !modal.classList.contains('hidden')) ttsStopPreview();
+    if (e.key === 'Escape' && ttsSettingsVisible()) ttsStopPreview();
   });
 
   if (window.speechSynthesis?.addEventListener) {
     speechSynthesis.addEventListener('voiceschanged', () => {
-      const modal = $('#modal-tts');
-      if (modal && !modal.classList.contains('hidden')) ttsSettingsRender();
+      if (ttsSettingsVisible()) ttsSettingsRender();
     });
   }
 });

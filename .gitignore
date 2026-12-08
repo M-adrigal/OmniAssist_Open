@@ -59,7 +59,6 @@ Thumbs.db
 logs/
 
 # Test
-tests/
 .pytest_cache/
 coverage/
 .coverage
@@ -73,26 +72,21 @@ temp/
 .workbuddy/
 agent/skills/user/
 
-# 测试 / 门禁 / 评测 / 内部工具：只在本地，不进任何仓库
-# 例外（运行与升级必需，必须跟踪）：deploy.sh、build_sandbox_venv.py、
-#   migrate_public_id.py、migrate_timezone.py、clean_orphans.py、publish_public.sh
-# 理由：测试与 check_* / eval_* 里写着验收标准与评测集，推上去等于把考卷交给被测对象；
-#      而且要推的仓库不止一个，靠发布脚本单点剔除容易漏。
-# 需要重新纳入版本控制：git add -f scripts/test_xxx.py
-/scripts/_*.py
-/scripts/test_*.py
-/scripts/run_tests.py
-/scripts/check_*.py
-/scripts/eval_*.py
-/scripts/build_eval_sheet.py
-/scripts/calibrate_tokens.py
-/scripts/audit_query.py
-/scripts/sync_skills_db.py
-/scripts/dev_redis.sh
-/scripts/security_audit_admin.py
+# 测试 / 门禁 / 评测 / Excel 报告：只在本机，不进任何仓库。
+# 交付物、题目、断言、Excel 报告都放在 tests/，整体忽略，避免把考卷推给被测对象。
+# 例外（运行与升级必需，必须跟踪）：scripts/deploy.sh、scripts/build_sandbox_venv.py、
+#   scripts/migrate_public_id.py、scripts/migrate_timezone.py、scripts/clean_orphans.py、
+#   tools/publish_public.sh（内部发布脚本，不随公开仓分发）。
+# 需要重新纳入版本控制：git add -f tests/test_xxx.py
+tests/
+/tools/audit_query.py
+/tools/sync_skills_db.py
 # Node（只用于前端类型检查，无构建产物）
 node_modules/
 package-lock.json
 
-# 底景视频构建时下载的原始片（scripts/build_weather_video.py），可重下
+# 底景视频构建时下载的原始片（tools/build_weather_video.py），可重下
 .cache/
+
+# 交互式 shell 历史（可能含命令里的密钥），永不入库
+.bash_history

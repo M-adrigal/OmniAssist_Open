@@ -100,6 +100,21 @@ def _scripts_json(skill_dir: str) -> str:
     return json.dumps(out, ensure_ascii=False)
 
 
+def _manifest_json(skill_dir: str, content: str) -> tuple:
+    """返回 (manifest_json, version, code_hash)，与磁盘 sidecar/代码保持一致。"""
+    try:
+        from agent import skill_manifest as sm
+        scripts = []
+        try:
+            scripts = json.loads(_scripts_json(skill_dir) or "[]")
+        except Exception:
+            scripts = []
+        m, _err = sm.load_manifest(skill_dir, os.path.basename(skill_dir), content, scripts)
+        return json.dumps(m, ensure_ascii=False), int(m.get("version") or 1), str(m.get("code_hash") or "")
+    except Exception:
+        return "{}", 1, ""
+
+
 def _is_disable_marker(row: dict) -> bool:
     """与 server/routes/skills.py 的口径一致：空内容 + enabled=0 即禁用标记。"""
     if row.get("enabled", 1):
@@ -109,14 +124,44 @@ def _is_disable_marker(row: dict) -> bool:
     return not content and scripts in ("", "[]")
 
 
+# 只存表、不落磁盘的技能来源：上传安装 / 技能市场安装。
+# 新增「DB-only 来源」时必须同步这里，否则读列表会被当成幽灵行过滤掉，
+# 启动对账还会把它删掉（2026-12-08 技能市场首次接入时踩过：装完列表为空）。
+_DB_ONLY_SOURCES = {"uploaded", "hub"}
+
+
 def _is_db_only_skill(row: dict) -> bool:
-    """用户上传的技能：只存表、不落磁盘（`source='uploaded'`）。
+    """只存表、不落磁盘的技能（`source` 属于 `_DB_ONLY_SOURCES`）。
 
     对账时**必须跳过**这类记录 —— 「磁盘是真相源」这条原则只适用于磁盘托管的
-    技能（editor 手工创建 / 历史遗留 filesystem）。上传技能压根没有磁盘副本，
-    按「磁盘没有就是幽灵」处理等于每次重启删除用户数据。
+    技能（editor 手工创建 / 历史遗留 filesystem）。上传/广场安装的技能压根
+    没有磁盘副本，按「磁盘没有就是幽灵」处理等于每次重启删除用户数据。
     """
-    return (row.get("source") or "").strip().lower() == "uploaded"
+    return (row.get("source") or "").strip().lower() in _DB_ONLY_SOURCES
+
+
+def visible_db_rows(rows: list, disk_names) -> list:
+    """筛出「用户技能」列表里该显示的数据库行。
+
+    与启动对账用同一条规则，只是提前到读的时候：
+    - 磁盘上有（真实技能）→ 显示；
+    - 磁盘上没有但属于 DB-only（`source='uploaded'`，上传技能本来就不落盘）→ 显示；
+    - 其余是幽灵行（表里有、磁盘没有、又不是上传技能）→ 不显示。
+
+    为什么要在这里挡一道：历史上测试/异常路径往生产库写过 `grill_me` 这类
+    没有磁盘目录的行，接口照样把它列出来 —— 用户看到列表里多一条点进去
+    什么都没有的技能，以为"删了又复活"。启动对账会清掉它，但那要等重启；
+    列表层按同一规则过滤后，幽灵条目从下一次拉取起就不再出现。
+    """
+    names = set(disk_names or ())
+    out = []
+    for row in rows or []:
+        name = (row or {}).get("skill_name") or ""
+        if not name:
+            continue
+        if name in names or _is_db_only_skill(row):
+            out.append(row)
+    return out
 
 
 def sync_user_skill(user_id: int, name: str) -> dict:
@@ -141,8 +186,11 @@ def sync_user_skill(user_id: int, name: str) -> dict:
         for row in get_user_skills(user_id, skill_name=safe):
             if row.get("enabled") == 0:
                 enabled = 0
-        save_user_skill(user_id, safe, content, scripts, enabled)
-        return {"ok": True, "skill": safe, "enabled": enabled}
+        mf_json, ver, chash = _manifest_json(skill_dir, content)
+        save_user_skill(user_id, safe, content, scripts, enabled,
+                        skill_version=ver, code_hash=chash, manifest_json=mf_json)
+        return {"ok": True, "skill": safe, "enabled": enabled,
+                "version": ver, "code_hash": chash}
     except Exception as e:
         logger.error(f"同步技能到表失败 (user={user_id}, name={safe}): {e}")
         return {"ok": False, "reason": f"db_failed: {e}"}
@@ -247,8 +295,11 @@ def sync_user_from_fs(user_id: int) -> dict:
         if content_stale or scripts_stale:
             try:
                 from server.database import save_user_skill
+                mf_json, ver, chash = _manifest_json(skill_dir, content)
                 save_user_skill(user_id, name, content, scripts_now,
-                                1 if row.get("enabled", 1) else 0)
+                                1 if row.get("enabled", 1) else 0,
+                                skill_version=ver, code_hash=chash,
+                                manifest_json=mf_json)
                 reason = "内容已刷新" if content_stale else "脚本索引已修复"
                 result["added"].append(f"{name} ({reason})")
             except Exception as e:

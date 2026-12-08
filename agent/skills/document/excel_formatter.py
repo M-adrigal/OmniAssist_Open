@@ -812,10 +812,18 @@ def create_excel_workbook(filename, headers=None, rows=None, formatting=None, ou
 
     if formatting and isinstance(formatting, dict):
         sheets = formatting.get("sheets", [])
+        if isinstance(sheets, dict):
+            sheets = [sheets]
+        elif not isinstance(sheets, list):
+            warnings.append(f"sheets 不是数组/对象（收到 {type(sheets).__name__}），已按空工作簿处理")
+            sheets = []
         if not sheets:
             warnings.append("未指定工作表(sheets)，生成了空白工作簿")
 
         for idx, sheet_spec in enumerate(sheets):
+            if not isinstance(sheet_spec, dict):
+                warnings.append(f"工作表 {idx + 1} 的 sheet_spec 不是对象（收到 {type(sheet_spec).__name__}），已跳过")
+                continue
             if idx == 0:
                 ws = wb.active
             else:

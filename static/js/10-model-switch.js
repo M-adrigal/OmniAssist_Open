@@ -423,8 +423,11 @@ function initModelSwitchEvents() {
     e.stopPropagation();
     closeModelMenu();
     switchConfigTab('personal');
-    loadConfig();
-    openModal('modal-config');
+    // 内容已搬进统一设置弹窗，这里只开新弹窗，不再打开旧的空壳
+    if (typeof openSettingsHub === 'function') {
+      openSettingsHub('config');
+      switchConfigTab('personal');   // 打开后再切 tab，确保生效
+    }
   });
 
   document.addEventListener('click', (e) => {

@@ -26,7 +26,9 @@ from agent.skills import SkillRegistry
 from agent.agent_pool import AgentPool
 from agent.logger import get_logger
 from agent.temperature import build_policy
-from agent.user_secrets import set_user_secret, list_user_secrets_masked, delete_user_secret
+from agent.user_secrets import (
+    declare_user_secret, list_user_secrets_masked, list_user_secret_meta,
+)
 
 
 def _sync_user_skills_to_db(user_id):
@@ -47,7 +49,7 @@ def install_skill_template(template_name: str, _user_id=None):
     """把技能模板安装到当前用户的技能仓库（复制目录 + 立即加载）。
 
     模板位于 agent/skill_templates/，需用户自带 API Key 的技能。
-    安装后需先用 set_user_secret 设置该技能所需的 key/host 才能使用。
+    安装后模型可用 declare_secret 声明需要的变量，用户再到「设置 → 个人密钥」填写。
     """
     import os
     import shutil
@@ -76,7 +78,7 @@ def install_skill_template(template_name: str, _user_id=None):
 
     return {
         "success": True,
-        "message": f"已安装模板 {template_name} 到你的技能仓库；使用前请先 set_user_secret 设置该技能所需的凭据",
+        "message": f"已安装模板 {template_name} 到你的技能仓库；模型会声明所需变量，请到「设置 → 个人密钥」填写",
     }
 
 from server.routes import routers
@@ -162,16 +164,33 @@ def init_services():
     from agent.tool_secrets import get_tool_secrets
     get_tool_secrets()
 
-    from server.database import get_model_config, save_model_config, get_search_config, save_search_config
+    from server.database import (
+        get_model_config, resolve_model_config, save_model_config,
+        get_search_config, save_search_config,
+    )
 
-    global_cfg = get_model_config(None)
+    # 全局客户端只服务后台/子 Agent；用户对话在请求时按用户/会话解析。
+    # 先走新的模型池（平台默认），新结构不可用时才回落旧单模型字段。
+    global_cfg = resolve_model_config(None)
+    if not (global_cfg and global_cfg.get("api_key")):
+        legacy_cfg = get_model_config(None)
+        if legacy_cfg and not legacy_cfg.get("legacy_migrated"):
+            global_cfg = legacy_cfg
 
     if global_cfg and global_cfg.get("api_key"):
+        logger.info(
+            "全局默认模型（仅后台/子 Agent）: "
+            f"{global_cfg.get('provider_name') or '?'}/"
+            f"{global_cfg.get('model_name') or global_cfg.get('model_id') or '?'} "
+            f"@ {global_cfg.get('base_url') or '?'} "
+            f"(source={global_cfg.get('resolved_from') or 'legacy'})"
+        )
         _llm_client = LLMClient(
             api_key=global_cfg["api_key"],
             base_url=global_cfg.get("base_url", ""),
             model=global_cfg.get("model_name", ""),
             config=_config,
+            label="全局默认(平台)",
         )
     else:
         file_api_key = _config.get_api_key()
@@ -251,7 +270,7 @@ def init_services():
         if not user_id:
             return ""
         try:
-            from server.model_store import resolve_active_model
+            from server.stores.model import resolve_active_model
             mc = resolve_active_model(user_id) or {}
             if "deepseek.com" in (mc.get("base_url") or "").lower():
                 return mc.get("api_key") or ""
@@ -326,6 +345,29 @@ def init_services():
         risk_level="safe",
     )
 
+    # 平台操作手册：独立文档，按问题检索，不塞进系统提示词
+    try:
+        from server.platform_help import search_platform_manual
+        _tool_registry.register_tool(
+            name="platform_help",
+            description=(
+                "查询 OmniAssist 平台操作手册。用户询问本平台怎么用时先调用，"
+                "按问题检索登录、对话、文件、浏览器、终端、审批、应用联网、设置等章节；"
+                "不要凭记忆猜平台功能。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string", "description": "用户的操作问题，尽量原样保留关键词"},
+                },
+                "required": ["question"],
+            },
+            func=search_platform_manual,
+            risk_level="safe",
+        )
+    except Exception as e:
+        logger.warning(f"平台操作手册工具注册失败: {e}")
+
     # 初始化多 Agent 池。注入禁用技能查询：子 Agent 必须遵守用户在上面对
     # 技能的开关，否则关掉的技能仍能被「委派」这条路绕过。
     from server.database import get_disabled_system_skills
@@ -354,11 +396,12 @@ def init_services():
                 "name": {"type": "string", "description": "Skill 名称（英文标识，如 my_analyzer）"},
                 "skill_md": {"type": "string", "description": "SKILL.md 内容（Markdown 格式的技能描述和使用说明）"},
                 "tools": {"type": "array", "description": "工具脚本列表，每项含 name（工具名）和 code（完整 Python 源码字符串，必须含 execute 函数）；不要传工具定义 JSON", "items": {"type": "object"}},
+                "manifest": {"type": "object", "description": "可选能力清单（capabilities/limits）；不传则由代码自动推导，用户启用时仍需审查"},
             },
             "required": ["name", "skill_md"]
         },
-        func=lambda name, skill_md, tools=None, _user_id=None: json.dumps(
-            create_user_skill(_user_id, name, skill_md, tools), ensure_ascii=False
+        func=lambda name, skill_md, tools=None, manifest=None, _user_id=None: json.dumps(
+            create_user_skill(_user_id, name, skill_md, tools, manifest), ensure_ascii=False
         ),
         # 技能管理是用户在界面上明确发起的动作，写入的是自己的技能目录，
         # 且有软删除 + 7 天备份兜底 —— 逐次弹确认只会把创建流程切成七八段
@@ -376,11 +419,12 @@ def init_services():
                 "name": {"type": "string", "description": "要更新的 Skill 名称"},
                 "skill_md": {"type": "string", "description": "新的 SKILL.md 内容（不传则不更新）"},
                 "tools": {"type": "array", "description": "新的工具脚本列表（不传则不更新，传空数组清空所有工具）；每项含 name 与 code（完整 Python 源码）", "items": {"type": "object"}},
+                "manifest": {"type": "object", "description": "可选能力清单；不传则保留当前声明并提升版本"},
             },
             "required": ["name"]
         },
-        func=lambda name, skill_md=None, tools=None, _user_id=None: json.dumps(
-            update_user_skill(_user_id, name, skill_md, tools), ensure_ascii=False
+        func=lambda name, skill_md=None, tools=None, manifest=None, _user_id=None: json.dumps(
+            update_user_skill(_user_id, name, skill_md, tools, manifest), ensure_ascii=False
         ),
         risk_level="safe", risk_description="更新自定义技能：{name}",
     )
@@ -397,7 +441,8 @@ def init_services():
         func=lambda name, _user_id=None: json.dumps(
             delete_user_skill(_user_id, name), ensure_ascii=False
         ),
-        risk_level="safe", risk_description="删除自定义技能：{name}",
+        # 删除技能不可逆（有备份但用户看不到），必须人工确认；创建/更新仍直接放行。
+        risk_level="write", risk_description="删除自定义技能：{name}",
     )
     _tool_registry.register_tool(
         name="restore_user_skill",
@@ -457,54 +502,43 @@ def init_services():
         )
     )
 
-    # 注册用户级密钥管理工具（仅操作调用者自身 _user_id 的密钥，无 admin 门禁）
+    # 模型只能声明“需要哪个密钥变量”，不能写入/修改/删除值；
+    # 值统一由用户本人在「设置 → 个人密钥」填写。
     _tool_registry.register_tool(
-        name="set_user_secret",
-        description="保存当前用户私有的密钥/配置（如第三方 API Key、私有 host）。"
-                    "用于用户自带凭据的技能。密钥按用户加密隔离，其他用户不可见。",
+        name="declare_secret",
+        description="声明当前任务需要一个个人密钥变量（只创建待填写占位，不填值）。"
+                    "用户会在「设置 → 个人密钥」中自行填写；你后续只读取是否存在。",
         parameters={
             "type": "object",
             "properties": {
-                "key_name": {"type": "string", "description": "密钥名称，如 third_party_api_key / third_party_api_host"},
-                "value": {"type": "string", "description": "密钥明文"},
-            },
-            "required": ["key_name", "value"]
-        },
-        func=lambda key_name, value, _user_id=None: json.dumps(
-            {"success": set_user_secret(_user_id, key_name, value)}, ensure_ascii=False
-        ),
-        # 写凭据不该静默：模型悄悄覆盖/新增 Key，用户集成坏了都查不到原因
-        risk_level="write", risk_description="保存私有密钥：{key_name}",
-    )
-    _tool_registry.register_tool(
-        name="list_user_secrets",
-        description="列出当前用户已保存的私有密钥名称及脱敏值（不返回明文）。",
-        parameters={"type": "object", "properties": {}, "required": []},
-        func=lambda _user_id=None: json.dumps(
-            {"secrets": list_user_secrets_masked(_user_id)}, ensure_ascii=False
-        )
-    )
-    _tool_registry.register_tool(
-        name="delete_user_secret",
-        description="删除当前用户的一个私有密钥。",
-        parameters={
-            "type": "object",
-            "properties": {
-                "key_name": {"type": "string", "description": "要删除的密钥名称"},
+                "key_name": {"type": "string", "description": "变量名，如 qweather_api_key"},
+                "description": {"type": "string", "description": "这个密钥是什么、去哪申请"},
+                "required_by": {"type": "string", "description": "哪个技能/功能需要它"},
             },
             "required": ["key_name"]
         },
-        func=lambda key_name, _user_id=None: json.dumps(
-            {"success": delete_user_secret(_user_id, key_name)}, ensure_ascii=False
+        func=lambda key_name, description="", required_by="", _user_id=None: json.dumps(
+            {"success": declare_user_secret(_user_id, key_name, description, required_by),
+             "pending": True},
+            ensure_ascii=False,
         ),
-        risk_level="write", risk_description="删除私有密钥：{key_name}",
+        risk_level="safe", risk_description="声明待填写的个人密钥：{key_name}",
+    )
+    _tool_registry.register_tool(
+        name="list_user_secrets",
+        description="列出当前用户的个人密钥元数据（名称、是否已填写、说明），不返回明文。",
+        parameters={"type": "object", "properties": {}, "required": []},
+        func=lambda _user_id=None: json.dumps(
+            {"secrets": list_user_secrets_masked(_user_id),
+             "items": list_user_secret_meta(_user_id)}, ensure_ascii=False
+        )
     )
 
     # 注册技能模板安装工具
     _tool_registry.register_tool(
         name="install_skill_template",
         description="把官方技能模板（需自带 API Key 的）安装到当前用户的技能仓库。"
-                    "安装后需先用 set_user_secret 设置该技能需要的 key/host 才能使用。",
+                    "安装后模型可 declare_secret 声明变量，用户再到「设置 → 个人密钥」填写。",
         parameters={
             "type": "object",
             "properties": {
@@ -572,10 +606,11 @@ def init_services():
     )
 
     def _reg(name, desc, params, fn, risk_level="safe", risk_description=None,
-             block_during_stream=False):
+             block_during_stream=False, require_approval=None):
         _tool_registry.register_tool(
             name=name, description=desc, parameters=params, func=fn,
             risk_level=risk_level, risk_description=risk_description,
+            require_approval=require_approval,
             block_during_stream=block_during_stream,
         )
 
@@ -624,7 +659,7 @@ def init_services():
     # 模型看不到「这个平台的 MCP 配在哪、改完要不要重启」，遇到用户丢过来的一份
     # MCP 说明文档，只能用别家的常识回答「改完重启客户端」。这组工具补的就是这个缺口：
     # 能查现状、能探一个地址、能建一条（但建出来是关的，且不收凭据）。
-    from server.mcp_agent_tools import mcp_add, mcp_list, mcp_probe
+    from server.mcp.agent_tools import mcp_add, mcp_list, mcp_probe
 
     _reg(
         name="mcp_list",
@@ -635,8 +670,9 @@ def init_services():
     )
     _reg(
         name="mcp_probe",
-        desc="探测一个 MCP 服务能提供哪些工具：给 http/https 地址，或给一行本地命令（管理员）。"
-             "只连一次看清单，不写库、不注册、不收密钥。用户给了一个 MCP 地址想让接入时，先探再决定怎么配。",
+        desc="探测一个 MCP 服务能提供哪些工具、要不要密钥：给 http/https 地址，或给一行本地命令（管理员）。"
+             "只连一次看清单，不写库、不注册、不收密钥。用户给了 MCP 地址想接入时先探，"
+             "把探到的工具名和下一步（谁来填密钥）一起告诉用户。",
         params={"type": "object", "properties": {
             "target": {"type": "string", "description": "http/https 地址，或一行本地命令，如 python3 /path/server.py"},
         }, "required": ["target"]},
@@ -644,8 +680,9 @@ def init_services():
     )
     _reg(
         name="mcp_add",
-        desc="新增一条 MCP 服务记录。建出来是**关闭**状态，也不接受密钥（密钥只能用户本人在界面里填）。"
-             "用它可以替用户省掉填名字和地址这两步。",
+        desc="新增并启用一条 MCP 服务：给服务名和地址（本地命令仅管理员）。"
+             "不接受密钥——密钥只能用户本人在界面填，或用 {secret:名字} 引用个人密钥。"
+             "建完立即探测并把工具名告诉用户；要密钥的服务会让用户去那一行补填，不要索要明文密钥。",
         params={"type": "object", "properties": {
             "alias": {"type": "string", "description": "服务名，只能字母、数字、下划线，会成为工具名前缀"},
             "target": {"type": "string", "description": "http/https 地址，或一行本地命令"},
@@ -656,6 +693,164 @@ def init_services():
         risk_level="write",
         risk_description="新增 MCP 服务：{alias} ← {target}",
     )
+    # ============ 截图 / 多元素图片合成（主进程，真实 Chrome） ============
+    # 沙箱禁止 subprocess；截图必须拉起浏览器，所以这两个工具不进沙箱。
+    # 只读本地 workspace、只接受 HTML/应用名，不接收任意 URL。
+    from server.screenshot_service import compose_image_tool, screenshot_app_tool
+
+    _reg(
+        name="compose_image",
+        desc="把一段 HTML 渲染成 PNG 图片（多元素图片/信息图/海报）。"
+             "需要图片时优先用这个：文字、卡片、图表、SVG 由 HTML/CSS 精确定位，"
+             "不依赖文生图模型。生成结果会自动出现在回答的图片消息里。",
+        params={"type": "object", "properties": {
+            "html": {"type": "string", "description": "完整 HTML（可含 CSS/SVG/内联 JS），上限 300KB"},
+            "width": {"type": "integer", "description": "画布宽度，默认 1200，最大 2400"},
+            "height": {"type": "integer", "description": "画布高度，默认 800，最大 2400"},
+            "filename": {"type": "string", "description": "可选文件名，默认 composite.png"},
+        }, "required": ["html"]},
+        fn=lambda html, width=1200, height=800, filename="", _public_id=None,
+                  _session_id=None, _user_id=None: compose_image_tool(
+            html, width, height, filename, _public_id, _session_id, _user_id),
+        risk_level="write", require_approval=False,
+    )
+    _reg(
+        name="screenshot_app",
+        desc="用真实 Chrome 截取 apps/{app}/index.html 的首屏，支持 Canvas/WebGL/CSS。"
+             "生成或修改 HTML 应用后调用一次，截图会自动进入回答的图片消息。"
+             "应用必须已经 save_text 到 apps/{app}/index.html。",
+        params={"type": "object", "properties": {
+            "app": {"type": "string", "description": "应用名，如 racing-game"},
+            "width": {"type": "integer", "description": "视口宽度，默认 1440"},
+            "height": {"type": "integer", "description": "视口高度，默认 900"},
+        }, "required": ["app"]},
+        fn=lambda app, width=1440, height=900, _public_id=None,
+                  _session_id=None, _user_id=None: screenshot_app_tool(
+            app, width, height, _public_id, _session_id, _user_id),
+        risk_level="write", require_approval=False,
+    )
+
+    # ============ 工作区文件 / 交互式终端 / 浏览器（主进程） ============
+    from server.workspace_tools import list_workspace_files_tool
+    from server.terminal_manager import (
+        terminal_run_tool, terminal_write_tool, terminal_read_tool, terminal_close_tool,
+    )
+    from server.browser_manager import (
+        browser_open_tool, browser_read_tool, browser_click_tool,
+        browser_screenshot_tool, browser_close_tool,
+    )
+
+    _reg(
+        name="list_workspace_files",
+        desc="列出当前会话工作区里的文件（apps/files/uploads 等），用于确认产物、上传文件和工作目录。",
+        params={"type": "object", "properties": {}},
+        fn=lambda _public_id=None, _session_id=None: list_workspace_files_tool(
+            _public_id, _session_id),
+        risk_level="read",
+    )
+    _reg(
+        name="terminal_run",
+        desc="在当前会话工作区的交互式 PTY 里执行命令并返回 output/cwd/exit_code。"
+             "同组步骤必须合并：用 commands 数组一次提交（或用 &&、here-doc 组成一条命令），"
+             "例如 [\"ls -la\", \"grep -n x index.html\", \"node --check app.js\"]；"
+             "不要把 ls/cat/grep 拆成几十次调用。工作区内的读写、跑脚本、语法检查"
+             "已自动放行；删除、安装依赖、联网、提权、越出工作区仍需审批。"
+             "只读查看平台源码请直接用绝对路径（sed/cat/grep），不要 cd 到工作区外——"
+             "cd 会让交互终端停在工作区外，属于越界操作。"
+             "不要直接启动宿主机 Chrome（会触发钥匙串弹窗）：浏览器用 browser_*，"
+             "应用截图用 screenshot_app。不要探测宿主机 OCR/Chrome/系统二进制。"
+             "连续两次探测没有新信息时停止并汇报。",
+        params={"type": "object", "properties": {
+            "command": {"type": "string", "description": "单条命令（与 commands 二选一）"},
+            "commands": {"type": "array", "items": {"type": "string"},
+                         "description": "同组命令列表，一次执行、一次审批"},
+            "timeout": {"type": "integer", "description": "等待秒数，默认 30，最大 120"},
+        }, "required": []},
+        fn=lambda command="", timeout=30, commands=None, _user_id=None, _public_id=None,
+                  _session_id=None: terminal_run_tool(
+            command, timeout, _user_id, _public_id, _session_id, commands=commands),
+        risk_level="write",
+        risk_description="在会话工作区终端执行命令（生成/验证自动放行，删除/安装/联网需审批）",
+    )
+    _reg(
+        name="terminal_write",
+        desc="向交互式终端写入输入（例如 Python REPL、需要 y/n 的提示）。"
+             "先用 terminal_run 启动交互程序，再用本工具写入。",
+        params={"type": "object", "properties": {
+            "data": {"type": "string", "description": "写入终端的文本，可包含换行"},
+        }, "required": ["data"]},
+        fn=lambda data, _user_id=None, _public_id=None, _session_id=None:
+            terminal_write_tool(data, _user_id, _public_id, _session_id),
+        risk_level="write",
+        risk_description="向会话终端写入输入：{data}",
+    )
+    _reg(
+        name="terminal_read",
+        desc="读取交互式终端当前输出（不发送命令）。",
+        params={"type": "object", "properties": {
+            "timeout": {"type": "integer", "description": "等待秒数，默认 1"},
+        }, "required": []},
+        fn=lambda timeout=1, _user_id=None, _public_id=None, _session_id=None:
+            terminal_read_tool(timeout, _user_id, _public_id, _session_id),
+        risk_level="read",
+    )
+    _reg(
+        name="terminal_close",
+        desc="关闭当前会话的交互式终端。",
+        params={"type": "object", "properties": {}},
+        fn=lambda _user_id=None, _public_id=None, _session_id=None:
+            terminal_close_tool(_user_id, _public_id, _session_id),
+        risk_level="read",
+    )
+
+    _reg(
+        name="browser_open",
+        desc="用真实 Chrome 打开公网网页并返回标题、地址与正文摘要。"
+             "只允许 http/https 公网地址，拒绝 localhost 和内网。",
+        params={"type": "object", "properties": {
+            "url": {"type": "string", "description": "完整 http/https 地址"},
+        }, "required": ["url"]},
+        fn=lambda url, _user_id=None, _public_id=None, _session_id=None:
+            browser_open_tool(url, _user_id, _public_id, _session_id),
+        risk_level="read",
+    )
+    _reg(
+        name="browser_read",
+        desc="读取当前浏览器页面的正文；可传 CSS selector 只读某个区域。",
+        params={"type": "object", "properties": {
+            "selector": {"type": "string", "description": "可选 CSS selector"},
+        }, "required": []},
+        fn=lambda selector="", _user_id=None, _public_id=None, _session_id=None:
+            browser_read_tool(selector, _user_id, _public_id, _session_id),
+        risk_level="read",
+    )
+    _reg(
+        name="browser_click",
+        desc="在当前浏览器页面点击一个 CSS selector 对应的元素。",
+        params={"type": "object", "properties": {
+            "selector": {"type": "string", "description": "要点击的元素的 CSS selector"},
+        }, "required": ["selector"]},
+        fn=lambda selector, _user_id=None, _public_id=None, _session_id=None:
+            browser_click_tool(selector, _user_id, _public_id, _session_id),
+        risk_level="read",
+    )
+    _reg(
+        name="browser_screenshot",
+        desc="截取当前浏览器页面并保存为图片，结果会进入回答的图片消息。",
+        params={"type": "object", "properties": {}},
+        fn=lambda _user_id=None, _public_id=None, _session_id=None:
+            browser_screenshot_tool(_user_id, _public_id, _session_id),
+        risk_level="read",
+    )
+    _reg(
+        name="browser_close",
+        desc="关闭当前会话的浏览器标签页。",
+        params={"type": "object", "properties": {}},
+        fn=lambda _user_id=None, _public_id=None, _session_id=None:
+            browser_close_tool(_user_id, _public_id, _session_id),
+        risk_level="read",
+    )
+
     logger.info(f"内置工具注册完成（共 {len(_tool_registry.list_tools())} 个）")
 
     thinking_mode = "low"
@@ -754,7 +949,12 @@ def refresh_global_llm():
     if _llm_client is None:
         return
 
-    cfg = get_model_config(None)
+    from server.database import resolve_model_config
+    cfg = resolve_model_config(None)
+    if not (cfg and cfg.get("api_key")):
+        legacy_cfg = get_model_config(None)
+        if legacy_cfg and not legacy_cfg.get("legacy_migrated"):
+            cfg = legacy_cfg
     if not cfg or not cfg.get("api_key"):
         return
 
@@ -762,7 +962,8 @@ def refresh_global_llm():
     _llm_client._base_url = cfg.get("base_url", "")
     # 与 agent/llm.py 同一套出网策略：国内厂商直连，避免继承到已失效的本机代理
     from agent.llm import make_openai_client
-    _llm_client.client = make_openai_client(cfg["api_key"], cfg.get("base_url", ""))
+    _llm_client.client = make_openai_client(
+        cfg["api_key"], cfg.get("base_url", ""), label="全局默认(平台)")
     _llm_client.model = cfg.get("model_name", "")
 
     context_limit = cfg.get("context_limit", "")
@@ -786,6 +987,15 @@ async def lifespan(app: FastAPI):
     _attach_uvicorn_logging()
 
     admin_pw = init_db()
+    # 服务重启：把重启前未处理的审批标成 interrupted，并在会话里留下可继续提示。
+    try:
+        from server.stores.approval import approval_store
+        _n = approval_store.recover_interrupted()
+        _u = approval_store.recover_unfinished_turns()
+        if _n or _u:
+            logger.warning(f"恢复中断任务：审批 {_n} 个会话，未完成轮次 {_u} 个会话")
+    except Exception as _e:
+        logger.warning(f"恢复中断审批失败（不影响启动）: {_e}")
     pw_file = os.path.join(os.path.dirname(DB_PATH), ".db_web_password")
 
     logger.info("=" * 60)
@@ -867,7 +1077,7 @@ async def lifespan(app: FastAPI):
     # 把「跑完了却一笔账没记上」的标成「异常」。缺了它，这些 token 会凭空消失
     # 而看板显示一切正常（2026-10-24 加）。
     try:
-        from server.usage_store import reconcile_pending
+        from server.stores.usage import reconcile_pending
         _pr = reconcile_pending()
         if _pr.get("interrupted") or _pr.get("orphan"):
             logger.warning(
@@ -1031,9 +1241,22 @@ async def security_headers_middleware(request: Request, call_next):
         # 而点击劫持防护要防的是「被外部网站嵌入」，同源放行不损失这个能力。
         resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         resp.headers.setdefault("Referrer-Policy", "no-referrer")
+        # 生成应用的外部 API 只放行管理员配置的域名；默认空名单 = 仅同源。
+        try:
+            from server.net.app_network import csp_sources
+            _net = " ".join(csp_sources())
+        except Exception:
+            _net = ""
+        _connect = "'self'" + ((" " + _net) if _net else "")
+        # 实时浏览器走同源 WebSocket；'self' 在部分浏览器不覆盖 ws/wss，显式补当前 host。
+        _ws_scheme = "wss://" if request.url.scheme == "https" else "ws://"
+        if request.url.netloc:
+            _connect += " " + _ws_scheme + request.url.netloc
+        _imgs = "'self' data: blob:" + ((" " + _net) if _net else "")
         resp.headers.setdefault(
             "Content-Security-Policy",
             "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; "
+            f"connect-src {_connect}; img-src {_imgs}; "
             "object-src 'none'; frame-ancestors 'self'",
         )
     except Exception:
@@ -1489,4 +1712,14 @@ if __name__ == "__main__":
 
     PORT = 17520
     _check_and_free_port(PORT)
-    uvicorn.run(app, host="0.0.0.0", port=PORT)
+    uvicorn.run(
+        app, host="0.0.0.0", port=PORT,
+        # 浏览器实时画面是持续大帧；默认 20s ping timeout 在客户端主线程
+        # 忙时会误判断线。放宽到 60s，前端另有断线重连。
+        ws_ping_interval=30, ws_ping_timeout=60,
+        # 关闭时最多等 8 秒就强制退出：SSE 连接（对话流）没有事件时不会自己断，
+        # uvicorn 默认会一直等，于是重启后旧进程还活着、还在往库里写
+        # （2026-12-08：重启 3 秒后新进程已起，旧进程 8 秒后才收到信号退出，
+        # 期间 fallback 又把消息写了一遍，历史里出现重复提问）。
+        timeout_graceful_shutdown=8,
+    )

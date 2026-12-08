@@ -507,3 +507,161 @@
     justify-content: flex-start;
   }
 }
+.mem-row-sub { border-top: 1px solid var(--line-soft); }
+.mem-candidate {
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 6px 0;
+  background: var(--bg-secondary);
+}
+.mem-candidate-head { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
+.mem-candidate-text { color: var(--text-primary); font-size: var(--fs-base); line-height: 1.5; }
+.mem-candidate .mem-tool-actions { justify-content: flex-start; margin-top: 7px; }
+.mem-use-badge {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line-soft);
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.mem-item-row .mem-use-badge { margin-left: auto; }
+
+
+/* ===== 历史版本时间线（P1）===== */
+.mem-ver-wrap { border-bottom: 1px solid var(--line-soft); }
+.mem-ver-wrap:last-child { border-bottom: none; }
+.mem-ver-wrap .mem-ver { border-bottom: none; }
+.mem-ver-day {
+  padding: 10px 0 4px;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+  font-weight: 600;
+  letter-spacing: .02em;
+}
+.mem-ver-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.mem-ver-time { display: flex; align-items: center; gap: 6px; font-size: var(--fs-base); }
+.mem-ver-actions { display: flex; gap: 10px; flex-shrink: 0; }
+.mem-ver.is-current .mem-ver-time { font-weight: 600; }
+.mem-ver.just-restored { background: var(--bg-hover); border-radius: 6px; }
+.mem-tag-current {
+  padding: 1px 6px;
+  font-size: var(--fs-sm);
+  border-radius: 5px;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+}
+.mem-ver-diff { padding: 2px 0 10px; }
+.mem-vdiff {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  background: var(--surface-sunken);
+  border-radius: 8px;
+  font-size: var(--fs-sm);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.mem-vdiff-line.is-add { color: #2e7d32; }
+.mem-vdiff-line.is-del { color: #c62828; }
+
+/* 上次自动记忆的结果行（失败要能一眼看到） */
+.mem-row-state .mem-row-desc.warn { color: var(--warning); }
+
+/* 对话内：记忆有新候选时的一行提示（不弹窗） */
+.mem-tip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  max-width: 92%;
+  margin: 8px 0 2px 12px;
+  padding: 6px 10px;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+  background: var(--surface-sunken);
+  border-radius: 8px;
+}
+
+
+/* ===== 对话里的「参考了 N 条记忆」 ===== */
+.mem-trace { margin: 6px 0 2px; font-size: var(--fs-sm); }
+.mem-trace-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: none;
+  border-radius: 6px;
+  background: var(--surface-sunken);
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  font-family: inherit;
+  cursor: pointer;
+}
+.mem-trace-toggle:hover { color: var(--text-primary); }
+.mem-trace-arrow { opacity: .7; }
+.mem-trace-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 6px 8px;
+  background: var(--surface-sunken);
+  border-radius: 8px;
+}
+.mem-trace-item { display: flex; gap: 6px; line-height: 1.5; }
+.mem-trace-tag { flex: 0 0 auto; color: var(--text-muted); }
+.mem-trace-text { color: var(--text-secondary); }
+
+/* ===== 危险操作区 ===== */
+.mem-danger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--surface-sunken);
+}
+.mem-danger-text { font-size: var(--fs-sm); color: var(--text-muted); }
+.mem-danger-btn { color: var(--danger); border-color: var(--danger); flex: 0 0 auto; }
+.mem-danger-btn:hover { background: var(--danger); color: #fff; }
+
+
+/* ===== 四段内联编辑 ===== */
+.mem-sec-edit { padding-bottom: 4px; }
+.mem-inline {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--fs-base);
+  line-height: 1.65;
+  resize: vertical;
+  transition: border-color .15s, background .15s;
+}
+.mem-inline:hover { background: var(--surface-sunken); }
+.mem-inline:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--bg-primary);
+}
+.mem-sec-hint { margin-top: 4px; }
+
+/* 底部保存条：只有存在未保存改动时才出现（memSyncFooter 控制） */
+.mem-body .modal-footer,
+.modal-setting .modal-footer { position: sticky; bottom: 0; }

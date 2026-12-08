@@ -41,8 +41,11 @@
 }
 
 .dark .btn-perm.active {
-  background: rgba(239, 68, 68, 0.2);
-  color: #EF4444;
+  /* 访问范围只表示“已选中”，不按危险级别染色；三档都用同一套中性色。
+     红色只留给真正需要警惕的操作，不能因为切到「仅可查看」就恐吓用户。 */
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.26);
+  color: #ececf2;
 }
 
 .dark .btn-web-search.auto {

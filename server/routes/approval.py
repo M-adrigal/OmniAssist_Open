@@ -15,8 +15,8 @@ from datetime import datetime
 from fastapi import APIRouter, Request, HTTPException
 from pydantic import BaseModel
 
-from server.approval_store import approval_store
-from server.trust_store import trust_store, audit_log
+from server.stores.approval import approval_store
+from server.stores.trust import trust_store, audit_log
 from server.routes.auth import get_current_user
 from server.database import get_session
 
@@ -32,6 +32,8 @@ class DecisionItem(BaseModel):
 class ApproveBody(BaseModel):
     group_id: str
     decisions: list[DecisionItem]
+    scope: bool = False   # 本轮后续同类（非终端/非破坏性）自动通过
+    trust_skill: bool = False  # 信任该 Skill 当前版本（后续不再逐次询问）
 
 
 def _audit(session_id: str, group_id: str, user_id: int, decisions: dict):
@@ -68,9 +70,34 @@ async def approve(session_id: str, body: ApproveBody, request: Request):
         if d.decision not in valid:
             raise HTTPException(status_code=400, detail=f"非法决议: {d.decision}")
 
+    rec = approval_store.get_record(body.group_id) or {}
+    if rec and (str(rec.get("session_id") or "") != str(session_id)
+                or int(rec.get("owner_id") or 0) != int(user["db_id"])):
+        raise HTTPException(status_code=403, detail="无权操作该确认请求")
+    # 先落信任/scope，再 resolve future。否则等待方被唤醒后可能立刻执行同 Skill
+    # 的下一个工具，此时信任还没写进 DB，会再次弹一次审批（race）。
+    if body.trust_skill:
+        from server.stores import skill_trust
+        for it in rec.get("items") or []:
+            sk = it.get("skill") or {}
+            iid = str(it.get("item_id") or "")
+            if sk and decisions.get(iid) == "approve":
+                skill_trust.trust_version(
+                    user["db_id"], sk.get("name", ""), sk.get("version", 1),
+                    sk.get("code_hash", ""), sk.get("manifest") or {},
+                )
+
+    if body.scope:
+        tools = []
+        for it in rec.get("items") or []:
+            n = str(it.get("tool") or "")
+            if (n and n not in ("terminal_run", "terminal_write", "terminal_close")
+                    and not n.startswith(("delete_", "install_", "restart_"))):
+                tools.append(n)
+        approval_store.grant_scope(session_id, user["db_id"], tools)
+
     try:
         # 增量提交：逐项写入决议，所有项决策齐备后由 store 释放 future。
-        # 即使只提交了部分项，也不会报错，等待其余项补齐。
         for d in body.decisions:
             approval_store.resolve_item(
                 body.group_id, d.item_id, d.decision, session_id, user["db_id"]
@@ -86,8 +113,8 @@ async def approve(session_id: str, body: ApproveBody, request: Request):
 
 
 class TrustBody(BaseModel):
-    enabled: bool = None          # 兼容旧调用：True=full, False=request
-    mode: str = None              # 显式模式：request / full
+    enabled: bool = None          # 兼容旧调用：True=full, False=workspace
+    mode: str = None              # 显式模式：read / workspace / full
 
 
 def _check_session_owner(session_id: str, user: dict) -> dict:
@@ -117,10 +144,17 @@ def set_trust(session_id: str, body: TrustBody, request: Request):
     if not user:
         raise HTTPException(status_code=401, detail="未登录")
     _check_session_owner(session_id, user)
-    # 校验模式取值（若显式给出）
-    if body.mode is not None and body.mode not in ("request", "full"):
-        raise HTTPException(status_code=400, detail="mode 仅支持 request / full")
-    ok = trust_store.set(session_id, user["db_id"], enabled=body.enabled, mode=body.mode)
+    mode = body.mode
+    if mode is None:
+        mode = "full" if body.enabled else "workspace"
+    if mode == "request":
+        mode = "workspace"
+    if mode not in ("read", "workspace", "full"):
+        raise HTTPException(status_code=400, detail="mode 仅支持 read / workspace / full")
+    # 完全权限能触及服务器内容，只允许管理员；普通用户最高到工作区修改。
+    if mode == "full" and user.get("user_type") != "admin":
+        raise HTTPException(status_code=403, detail="只有管理员可以使用完全权限")
+    ok = trust_store.set(session_id, user["db_id"], enabled=body.enabled, mode=mode)
     if not ok:
         raise HTTPException(status_code=409, detail="信任状态更新冲突，请刷新后重试")
     state = trust_store.get(session_id, user["db_id"])

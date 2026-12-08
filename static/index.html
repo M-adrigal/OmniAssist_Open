@@ -28,6 +28,10 @@
 <link rel="stylesheet" href="/static/css/20-bot-avatar.css">
 <link rel="stylesheet" href="/static/css/21-mcp-panel.css">
 <link rel="stylesheet" href="/static/css/22-tts-settings.css">
+<link rel="stylesheet" href="/static/css/23-settings-hub.css">
+<link rel="stylesheet" href="/static/css/24-preview-dock.css">
+<link rel="stylesheet" href="/static/css/25-general-settings.css">
+<link rel="stylesheet" href="/static/vendor/xterm/xterm.css">
 </head>
 <body>
 
@@ -80,9 +84,37 @@
       </div>
       <button id="btn-new-session" class="btn-primary full-width">+ 新建对话</button>
     </div>
-    <!-- 本地过滤：只筛当前列表的标题；跨全部对话的全文搜索走右上角那个按钮 -->
-    <div class="sidebar-search-wrap">
-      <input id="session-filter" class="sidebar-search" type="text" placeholder="过滤对话" autocomplete="off">
+    <!-- 列表模式头：单列表 / 工作区树；右侧搜索、筛选、新建工作区 -->
+    <div class="sidebar-mode-head" id="sidebar-mode-head">
+      <div class="sidebar-mode-title" id="sidebar-mode-title">对话</div>
+      <div class="sidebar-mode-actions">
+        <button id="btn-sidebar-search" class="sidebar-icon-btn" type="button" title="搜索会话和工作区" aria-label="搜索会话和工作区">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="11" cy="11" r="7.5"/><path d="M16.6 16.6 21 21"/></svg>
+        </button>
+        <button id="btn-sidebar-filter" class="sidebar-icon-btn" type="button" title="排序与筛选" aria-label="排序与筛选" aria-haspopup="menu" aria-expanded="false">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4"/><circle cx="6" cy="7" r="1.4" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="17" r="1.4" fill="currentColor" stroke="none"/></svg>
+        </button>
+        <button id="btn-new-workspace" class="sidebar-icon-btn" type="button" title="新建工作区" aria-label="新建工作区">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v7A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5z"/><path d="M15 12h5M17.5 9.5v5"/></svg>
+        </button>
+      </div>
+      <div id="sidebar-filter-menu" class="sidebar-filter-menu hidden" role="menu" aria-label="列表设置">
+        <div class="sf-label">列表模式</div>
+        <button class="sf-item" type="button" data-sidebar-mode="tree">▤ 对话 + 工作区</button>
+        <button class="sf-item" type="button" data-sidebar-mode="single">≡ 仅单对话</button>
+        <div class="sf-divider"></div>
+        <div class="sf-label">排序方式</div>
+        <button class="sf-item" type="button" data-session-sort="manual">☷ 手动排序</button>
+        <button class="sf-item" type="button" data-session-sort="recent">◷ 最近更新</button>
+        <div class="sf-divider"></div>
+        <div class="sf-label">筛选会话</div>
+        <button class="sf-item" type="button" data-session-filter="active">⌄ 隐藏已归档</button>
+        <button class="sf-item" type="button" data-session-filter="all">≡ 全部对话（显示已归档）</button>
+        <button class="sf-item" type="button" data-session-filter="archived">⌃ 仅显示已归档</button>
+        <div class="sf-divider"></div>
+        <input id="session-filter" class="sidebar-filter-input" type="text"
+               placeholder="快速过滤当前列表" autocomplete="off">
+      </div>
     </div>
     <div id="session-list" class="session-list"></div>
     <div class="sidebar-footer">
@@ -100,46 +132,21 @@
       <button id="btn-close-drawer" class="btn-icon">&times;</button>
     </div>
     <div class="drawer-menu">
-      <button class="drawer-item" data-action="config">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
-        <span>模型配置</span>
+      <button class="drawer-item" data-action="settings">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>设置</span>
       </button>
-      <button class="drawer-item" data-action="cloud-files">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-        <span>文件库</span>
-      </button>
-      <button class="drawer-item" data-action="skills">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-        <span>技能 · 智能体</span>
-      </button>
-      <button class="drawer-item" data-action="mcp">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 12h8M12 8v8"/><circle cx="12" cy="12" r="9"/></svg>
-        <span>MCP 服务</span>
-      </button>
-      <button class="drawer-item" data-action="memory">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5a4 4 0 0 0-4 4v1a3 3 0 0 0 0 6v1a4 4 0 0 0 8 0v-1a3 3 0 0 0 0-6V9a4 4 0 0 0-4-4z"/><path d="M9 10h6M9 14h6"/></svg>
-        <span>记忆</span>
-      </button>
-      <button class="drawer-item" data-action="usage">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
-        <span>Token 消耗</span>
-      </button>
-      <div style="border-top: 1px solid var(--border); margin: 4px 0;"></div>
       <button class="drawer-item" data-action="avatar">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="9" cy="10" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="10" r="1.2" fill="currentColor" stroke="none"/><path d="M8.6 14.6a4.4 4.4 0 0 0 6.8 0" stroke-linecap="round"/></svg>
         <span>形象</span>
       </button>
-      <button class="drawer-item" data-action="tts">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>
-        <span>朗读</span>
+      <button class="drawer-item" data-action="files">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        <span>文件库</span>
       </button>
-      <button class="drawer-item" data-action="change-password">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-        <span>修改密码</span>
-      </button>
-      <button class="drawer-item drawer-item-admin hidden" data-action="user-management">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-        <span>用户管理</span>
+      <button class="drawer-item" data-action="usage">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+        <span>用量统计</span>
       </button>
       <div style="border-top: 1px solid var(--border); margin: 4px 0;"></div>
       <button class="drawer-item" data-action="logout" style="color: var(--danger);">
@@ -155,14 +162,14 @@
     <header id="chat-header" class="chat-header">
       <!-- 侧栏收起后：左上角先是品牌标记，右边跟一枚胶囊（展开 / 搜索 / 新建）。
            侧栏藏起来不能把"这是哪个产品"也一起藏掉 -->
-      <div class="header-brand" aria-hidden="true">
-        <!-- 与侧栏、登录卡片、开场动画同一枚线条标记 -->
+      <button type="button" class="header-brand" id="btn-logo-sidebar" title="显示会话列表" aria-label="显示会话列表" aria-expanded="false" aria-controls="sidebar">
+        <!-- 与侧栏、登录卡片、开场动画同一枚线条标记；收起态点它展开会话列表 -->
         <svg width="28" height="28" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
           <rect x="1.8" y="1.8" width="44.4" height="44.4" rx="11.5" stroke="currentColor" stroke-width="3.2"/>
           <path d="M24 36 A 12 12 0 1 1 36 24" stroke="currentColor" stroke-width="3.6" stroke-linecap="round"/>
           <path d="M24 18 A 6 6 0 1 1 18 24" stroke="currentColor" stroke-width="3.6" stroke-linecap="round"/>
         </svg>
-      </div>
+      </button>
       <!-- 侧栏收起后才出现：展开 / 搜索 / 新建。侧栏藏起来不能把这三个入口一起藏掉 -->
       <div class="header-rail" id="header-rail" role="toolbar" aria-label="侧栏与对话操作">
         <button id="btn-expand-sidebar" title="展开边栏" aria-label="展开边栏" aria-expanded="false" aria-controls="sidebar">
@@ -180,6 +187,9 @@
            落在消息区顶部留白里，不占正文空间，空闲时不可见。
            可拖动、可点一下互动，所以它不能是 aria-hidden -->
       <div id="chat-bot-float" class="chat-bot-float" role="button" aria-label="助手：点一下互动，按住可拖动"></div>
+      <button id="btn-toggle-sidepanel" class="sidepanel-toggle" title="打开工作区侧栏" aria-label="打开工作区侧栏">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4.5" width="18" height="15" rx="3.5"/><path d="M15 4.9v14.2"/></svg>
+      </button>
       <button id="theme-toggle" class="theme-toggle" data-mode="light" title="切换主题">
         <svg class="ico-theme ico-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4 1.4"/></svg>
         <svg class="ico-theme ico-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.6 6.6 0 0 0 9.8 9.8z"/></svg>
@@ -211,12 +221,11 @@
       <div class="msg-nav-track"></div>
     </nav>
 
-    <!-- 敏感操作审批栏（固定在输入框上方） -->
-    <div id="approval-bar" class="approval-bar hidden"></div>
-
     <div class="chat-input-container" id="chat-input-container">
       <div id="command-suggestions" class="command-suggestions hidden"></div>
       <div class="chat-composer">
+      <!-- 敏感操作审批栏：直接叠在输入卡上，宽高与输入卡一致 -->
+      <div id="approval-bar" class="approval-bar hidden"></div>
       <!-- 回到底部浮标。
            挂在 .chat-composer **里面**（绝对定位、bottom:100%），
            所以它的右边线与输入卡右边线是同一个盒子的同一条边，
@@ -240,14 +249,17 @@
         <button id="btn-attach" class="btn-attach" title="上传文件">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
         </button>
-        <button id="btn-web-search" class="btn-web-search" data-mode="off" title="联网搜索·关">
+        <button id="btn-web-search" class="btn-web-search" data-mode="off" title="联网搜索·关" aria-haspopup="menu" aria-expanded="false">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
           <span>联网搜索·关</span>
+          <span class="chip-caret" aria-hidden="true"></span>
         </button>
-        <button id="btn-perm" class="btn-perm" data-mode="request" title="点击在『请求批准』与『完全访问权限』之间切换（范围说明见弹窗）">
-          <svg class="perm-icon perm-icon-request" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l8 4v6c0 5-3.5 8-8 10-4.5-2-8-5-8-10V6z"/><path d="M9 12l2 2 4-4"/></svg>
-          <svg class="perm-icon perm-icon-full hidden" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
-          <span id="perm-label">请求批准</span>
+        <button id="btn-perm" class="btn-perm" data-mode="workspace" title="选择本会话的访问范围" aria-haspopup="menu" aria-expanded="false">
+          <svg class="perm-icon perm-icon-read" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l8 4v6c0 5-3.5 8-8 10-4.5-2-8-5-8-10V6z"/><path d="M9 12l2 2 4-4"/></svg>
+          <svg class="perm-icon perm-icon-workspace" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l8 4v6c0 5-3.5 8-8 10-4.5-2-8-5-8-10V6z"/><path d="M9 10h6M9 13h6M9 16h4"/></svg>
+          <svg class="perm-icon perm-icon-full" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l8 4v6c0 5-3.5 8-8 10-4.5-2-8-5-8-10V6z"/><path d="M12 8v4M12 15h.01"/></svg>
+          <span id="perm-label">工作区内修改</span>
+          <span class="chip-caret" aria-hidden="true"></span>
         </button>
         <!-- 选中的智能体跟模式按钮同一排，紧跟「请求批准」；每个 chip 自带 × 可关闭。 -->
         <div id="agent-chips" class="agent-chips hidden"></div>
@@ -324,6 +336,33 @@
       </div>
     </div>
   </main>
+
+  <div id="preview-dock-resizer" class="preview-dock-resizer hidden" role="separator"
+       aria-orientation="vertical" aria-label="调整右侧面板宽度，双击恢复默认" title="拖动调整宽度，双击恢复默认" tabindex="0"></div>
+
+  <!-- 右侧文件预览坞：打开预览时聊天区自动收窄，右边留出网页预览位。
+       多文件以标签页叠放，可单独关闭或全部关闭；窄屏改为整屏覆盖（见 24-preview-dock.css）。 -->
+  <aside id="preview-dock" class="preview-dock hidden" aria-label="文件预览" aria-hidden="true">
+    <div class="preview-dock-top">
+      <div class="preview-dock-tabs" id="preview-dock-tabs" role="tablist"></div>
+      <div class="preview-dock-actions">
+        <button type="button" class="pd-back-btn hidden" id="preview-dock-back" title="返回侧栏" aria-label="返回侧栏">← 返回</button>
+        <button type="button" class="pd-icon-btn" id="preview-dock-fullscreen" title="全屏预览" aria-label="全屏预览">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
+        </button>
+        <button type="button" class="pd-icon-btn" id="preview-dock-download" title="下载当前文件" aria-label="下载当前文件">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
+        </button>
+        <button type="button" class="pd-icon-btn" id="preview-dock-close" title="关闭预览" aria-label="关闭预览">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="preview-dock-stage">
+      <div class="preview-dock-body" id="preview-dock-body"></div>
+      <div class="pd-paused hidden" id="preview-dock-paused">生成中，预览已暂停</div>
+    </div>
+  </aside>
 </div>
 
 <!-- 模态框: 切换模型确认 -->
@@ -528,7 +567,7 @@
             <span class="cfg-card-title">对话偏好</span>
           </div>
           <div class="cfg-grid cols-3">
-            <label>最大迭代次数<input type="number" id="cfg-max-iterations" min="1" max="100" placeholder="默认 10"></label>
+            <label>最大迭代次数<input type="number" id="cfg-max-iterations" min="1" placeholder="按模型配置，默认 10"></label>
             <label>温度策略
               <select id="cfg-temperature-mode">
                 <option value="auto">自动</option>
@@ -815,8 +854,34 @@
       <input type="text" id="search-dialog-input" class="search-dialog-input" placeholder="搜索历史对话主题..." autofocus>
       <button class="btn-icon search-dialog-close" id="btn-search-dialog-close">&times;</button>
     </div>
+    <div class="search-dialog-scope" id="search-dialog-scope">
+      <button type="button" class="search-scope-btn active" data-search-scope="all">全部</button>
+      <button type="button" class="search-scope-btn" data-search-scope="workspace">当前工作区</button>
+    </div>
     <div id="search-dialog-results" class="search-dialog-results">
-      <p class="search-dialog-hint">输入关键词搜索历史对话</p>
+      <p class="search-dialog-hint">搜索会话、工作区，或当前工作区内的会话</p>
+    </div>
+  </div>
+</div>
+
+<!-- 新建工作区弹窗（不用浏览器 prompt） -->
+<div id="modal-workspace-create" class="modal hidden">
+  <div class="modal-overlay"></div>
+  <div class="modal-content workspace-create-content">
+    <div class="modal-header">
+      <h3>新建工作区</h3>
+      <button class="btn-icon modal-close" id="btn-workspace-create-close">&times;</button>
+    </div>
+    <div class="modal-body">
+      <label class="workspace-create-label" for="workspace-name-input">工作区名称</label>
+      <input id="workspace-name-input" class="workspace-create-input" type="text"
+             maxlength="200" placeholder="例如：Lightweight_agent_service" autocomplete="off">
+      <p class="workspace-create-hint">工作区用于把同一个项目的多个对话和文件放在一起。</p>
+      <p id="workspace-create-error" class="workspace-create-error hidden"></p>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-cancel" id="btn-workspace-create-cancel" type="button">取消</button>
+      <button class="btn-primary" id="btn-workspace-create-submit" type="button">创建</button>
     </div>
   </div>
 </div>
@@ -852,7 +917,6 @@
         <select id="cloud-source-filter" class="cloud-filter-select" title="按来源方式筛选">
           <option value="">全部来源</option>
           <option value="generated">平台生成</option>
-          <option value="upload">用户上传</option>
         </select>
       </div>
       <div class="cloud-table-wrap">
@@ -889,6 +953,15 @@
     </div>
     <div class="modal-body mcp-body">
       <div id="mcp-view-list">
+      <!-- 顶部工具条：搜索本地服务、去广场找、管理个人密钥。
+           广场和密钥各自一个弹层，不挤进这个面板 —— 这是三件不同的事。 -->
+      <div class="mcp-toolbar">
+        <input type="text" id="mcp-search" class="mcp-search" maxlength="100"
+               placeholder="搜索 MCP" autocomplete="off">
+        <button type="button" class="btn-sm mcp-toolbar-btn" id="mcp-hub-open">MCP Hub</button>
+        <button type="button" class="btn-sm mcp-toolbar-btn" id="mcp-secret-open">个人密钥</button>
+        <button type="button" class="btn-sm mcp-toolbar-btn" id="mcp-yaml-open">导入 / 导出</button>
+      </div>
       <div id="mcp-list" class="mcp-list"></div>
 
       <div class="mcp-add">
@@ -925,7 +998,7 @@
             </div>
           </div>
           <div class="mcp-add-actions">
-            <button type="button" class="btn-primary btn-sm" id="mcp-btn-create">添加并测试</button>
+            <button type="button" class="btn-sm mcp-toolbar-btn" id="mcp-btn-create">添加并测试</button>
             <span class="mcp-status" id="mcp-create-status"></span>
           </div>
         </div>
@@ -979,6 +1052,79 @@
   </div>
 </div>
 
+<!-- MCP 广场（腾讯云开发者社区）：搜索 → 看详情 → 复制配置去粘贴。
+     只读，配置由现有的「粘贴配置」通道导入，不在这一层重写解析逻辑。 -->
+<div id="modal-mcp-hub" class="modal hidden">
+  <div class="modal-overlay"></div>
+  <div class="modal-content modal-setting">
+    <div class="modal-header">
+      <h3>MCP 广场 <span class="mcp-hub-sub">腾讯云开发者社区</span></h3>
+      <button class="btn-icon modal-close">&times;</button>
+    </div>
+    <div class="modal-body mcp-hub-body">
+      <div class="mcp-hub-bar">
+        <input type="text" id="mcp-hub-q" class="mcp-search" maxlength="100" placeholder="搜索 MCP，如 飞书 / 数据库 / 搜索">
+        <select id="mcp-hub-cat" class="mcp-hub-cat"><option value="">全部分类</option></select>
+        <span class="mcp-hub-count" id="mcp-hub-count"></span>
+      </div>
+      <div id="mcp-hub-list" class="mcp-hub-list"></div>
+      <div id="mcp-hub-detail" class="mcp-hub-detail hidden">
+        <div class="mcp-hub-detail-head">
+          <button type="button" class="btn-sm" id="mcp-hub-back">&lsaquo; 返回搜索</button>
+          <h4 id="mcp-hub-detail-title"></h4>
+          <a id="mcp-hub-detail-link" target="_blank" rel="noopener" class="mcp-hub-link">在广场打开 ↗</a>
+        </div>
+        <pre id="mcp-hub-readme" class="mcp-hub-readme"></pre>
+        <div class="mcp-hub-detail-foot">
+          <button type="button" class="btn-primary btn-sm" id="mcp-hub-copy">复制 README（去粘贴配置）</button>
+          <span class="mcp-hub-tip">README 里有配置片段；密钥请填到「个人密钥」，别写进命令。</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 个人密钥：命令里写 {secret:名字}，这里填明文。加密存，一处改全部生效。 -->
+<div id="modal-mcp-secret" class="modal hidden">
+  <div class="modal-overlay"></div>
+  <div class="modal-content modal-setting">
+    <div class="modal-header">
+      <h3>个人密钥</h3>
+      <button class="btn-icon modal-close">&times;</button>
+    </div>
+    <div class="modal-body mcp-secret-body">
+      <p class="mcp-secret-note">密钥只在这里保存一次（加密、别人看不到）。MCP 命令或配置里写 <code>{secret:名字}</code> 引用，不要写明文。<br>同名保存会覆盖旧值；新值留空保存不会替换已有密钥。</p>
+      <div class="mcp-secret-add">
+        <input type="text" id="mcp-secret-name" maxlength="100" placeholder="名字，如 feishu_app_secret；同名可直接覆盖" autocomplete="off">
+        <input type="password" id="mcp-secret-value" maxlength="500" placeholder="密钥明文（改已有密钥时留空 = 不替换）" autocomplete="off">
+        <button type="button" class="btn-primary btn-sm" id="mcp-secret-save">保存</button>
+      </div>
+      <div id="mcp-secret-list" class="mcp-secret-list"></div>
+    </div>
+  </div>
+</div>
+
+<!-- YAML 导入 / 导出：文件里只有 {secret:} 引用，没有明文，可安全保存分享。 -->
+<div id="modal-mcp-yaml" class="modal hidden">
+  <div class="modal-overlay"></div>
+  <div class="modal-content modal-setting">
+    <div class="modal-header">
+      <h3>导入 / 导出配置</h3>
+      <button class="btn-icon modal-close">&times;</button>
+    </div>
+    <div class="modal-body mcp-yaml-body">
+      <p class="mcp-secret-note">导出的文件<b>不含密钥明文</b>，只有 <code>{secret:名字}</code> 引用，可以安全保存和分享。导入后到「个人密钥」补上对应名字即可生效。</p>
+      <div class="mcp-yaml-ops">
+        <button type="button" class="btn-sm" id="mcp-yaml-export">导出 YAML</button>
+        <button type="button" class="btn-primary btn-sm" id="mcp-yaml-import">导入 YAML</button>
+        <span class="mcp-status" id="mcp-yaml-status"></span>
+      </div>
+      <textarea id="mcp-yaml-text" class="mcp-yaml-input" spellcheck="false"
+                placeholder="点「导出 YAML」生成内容，或把别人的 YAML 贴到这里再点「导入」。"></textarea>
+    </div>
+  </div>
+</div>
+
 <!-- 模态框: 技能 · 智能体（卡片式，一行 4-5 个，支持翻页） -->
 <div id="modal-skills" class="modal hidden">
   <div class="modal-overlay"></div>
@@ -995,7 +1141,9 @@
       <div id="skills-tabs" class="config-tabs">
         <button class="skill-tab active" data-tab="system" onclick="switchSkillTab('system')">系统技能</button>
         <button class="skill-tab" data-tab="user" onclick="switchSkillTab('user')">用户技能</button>
-        <button class="skill-tab" data-tab="agent" onclick="switchSkillTab('agent')">智能体</button>
+        <button class="skill-tab" data-tab="hub" onclick="switchSkillTab('hub')">技能市场</button>
+        <!-- 「智能体」tab 已移到设置弹窗左侧独立项（与技能平级）；此处不留入口，
+             但 switchSkillTab('agent') 仍可由左侧「智能体」项调用，列表照常显示。 -->
       </div>
       <!-- 用户技能筛选行：只在用户 tab 显示 -->
       <div class="skill-mg-filterbar" id="skill-user-filterbar" style="display:none;">
@@ -1009,6 +1157,11 @@
         </select>
         <button class="skill-mg-ghostbtn" id="btn-skill-trash" onclick="toggleSkillTrash()">回收站</button>
       </div>
+      <!-- 智能体 tab：新建按钮 + 卡片列表（个人池可编辑，系统池只读） -->
+      <div id="skill-agent-actions" class="skill-mg-filterbar" style="display:none;">
+        <button class="skill-mg-ghostbtn" id="btn-agent-new-modal">+ 新建智能体</button>
+        <span style="font-size:var(--fs-sm);color:var(--text-muted);margin-left:10px;">通用智能体只读；「我的」可编辑</span>
+      </div>
       <div id="skills-container" class="ui-list skill-card-grid">
         <p class="loading-text">加载中...</p>
       </div>
@@ -1018,6 +1171,33 @@
         <span id="skill-page-info">1 / 1</span>
         <button class="skill-mg-ghostbtn" id="skill-page-next">下一页</button>
       </div>
+      <!-- 技能市场（SkillHub）：检索公开技能并安装到「用户技能」 -->
+      <div id="skill-hub-panel" class="skill-hub-panel hidden">
+        <div class="skill-hub-bar">
+          <input type="text" id="skill-hub-q" class="skill-hub-input"
+                 placeholder="搜索 SkillHub 技能，如 excel、爬虫、公众号…">
+          <select id="skill-hub-sort" class="skill-mg-select">
+            <option value="score">综合评分</option>
+            <option value="downloads">下载量</option>
+            <option value="stars">收藏数</option>
+            <option value="updated">最近更新</option>
+          </select>
+          <select id="skill-hub-cat" class="skill-mg-select">
+            <option value="">全部分类</option>
+          </select>
+          <button type="button" class="btn-sm btn-accent" id="skill-hub-go">搜索</button>
+        </div>
+        <div class="skill-hub-status" id="skill-hub-status">加载中…</div>
+        <div class="skill-hub-list" id="skill-hub-list"></div>
+        <div class="skill-hub-more">
+          <button type="button" class="skill-mg-ghostbtn hidden" id="skill-hub-more">加载更多</button>
+        </div>
+        <p class="skill-hub-note">
+          数据来自 <a href="https://skillhub.cn/skills?sortBy=score" target="_blank" rel="noopener noreferrer">SkillHub</a>。
+          第三方技能会在安装前做结构校验与风险扫描；命中敏感能力的需要你确认后才安装，付费技能不支持在本平台安装。
+        </p>
+      </div>
+
       <!-- 回收站：卸载备份（30 天保留，可恢复） -->
       <div id="skill-trash-panel" class="hidden" style="margin-top:12px;">
         <h4 style="margin:0 0 8px;font-size: var(--fs-base);color:var(--text-muted);">回收站（备份保留 30 天）</h4>
@@ -1025,6 +1205,24 @@
           <p class="loading-text">加载中...</p>
         </div>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- 模态框: 技能市场详情（公开信息 + 文件清单 + 安装入口） -->
+<div id="modal-skill-hub-detail" class="modal hidden">
+  <div class="modal-overlay"></div>
+  <div class="modal-content modal-wide modal-setting">
+    <div class="modal-header">
+      <h3 id="skill-hub-detail-title">技能详情</h3>
+      <button class="btn-icon modal-close">&times;</button>
+    </div>
+    <div class="modal-body" id="skill-hub-detail-body">
+      <p class="loading-text">加载中…</p>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn-sm" id="btn-skill-hub-detail-close">关闭</button>
+      <button type="button" class="btn-primary btn-sm" id="btn-skill-hub-detail-install">安装到用户技能</button>
     </div>
   </div>
 </div>
@@ -1065,33 +1263,6 @@
           <button id="btn-picker-confirm" class="btn-primary btn-sm-height">确认添加</button>
         </div>
       </div>
-    </div>
-  </div>
-</div>
-
-<!-- 模态框: 权限模式确认 -->
-<div id="modal-perm-confirm" class="modal hidden">
-  <div class="modal-overlay"></div>
-  <div class="modal-content perm-confirm-modal">
-    <div class="modal-header">
-      <h3>确认切换权限模式</h3>
-      <button class="btn-icon modal-close">&times;</button>
-    </div>
-    <div class="modal-body">
-      <div class="perm-confirm-icon">⚠️</div>
-      <p class="perm-confirm-text">确定要将本会话切换为<strong>「完全访问权限」</strong>吗？</p>
-      <p class="perm-confirm-sub">切换后，Agent 在以下操作时将<strong>不再弹窗请求你的确认</strong>，直接执行：</p>
-      <ul class="perm-confirm-list">
-        <li>联网搜索与网页抓取</li>
-        <li>调用可操作工具（技能、诊断等）</li>
-        <li>执行沙箱命令（用户自建代码）</li>
-        <li>访问你上传的文件（读取/使用）</li>
-        <li>生成/写入输出文件</li>
-      </ul>
-    </div>
-    <div class="modal-footer">
-      <button class="btn-cancel modal-close" id="perm-confirm-cancel">取消，保持请求批准</button>
-      <button class="btn-primary btn-danger" id="perm-confirm-ok">确认，切换为完全访问</button>
     </div>
   </div>
 </div>
@@ -1149,6 +1320,10 @@
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
       <span>管理技能</span>
     </button>
+    <button class="skill-panel-action" id="btn-agent-new" style="display:none;">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      <span>新建智能体</span>
+    </button>
   </div>
 </aside>
 
@@ -1174,6 +1349,23 @@
             <span class="mem-pill-track" aria-hidden="true"></span>
           </label>
         </div>
+        <div class="mem-row mem-row-sub">
+          <div class="mem-row-text">
+            <div class="mem-row-title">自动记忆</div>
+            <div class="mem-row-desc">回答完成后自动从对话提取；工作背景/个人背景会进入待确认。</div>
+          </div>
+          <label class="mem-pill">
+            <input type="checkbox" id="mem-auto-enabled" checked aria-label="自动记忆">
+            <span class="mem-pill-track" aria-hidden="true"></span>
+          </label>
+        </div>
+        <!-- 最近一次自动提取的结果：成功 / 已跳过（原因）/ 失败，不再只写进日志 -->
+        <div class="mem-row mem-row-sub mem-row-state">
+          <div class="mem-row-text">
+            <div class="mem-row-title">上次自动记忆</div>
+            <div class="mem-row-desc" id="mem-auto-state">尚未运行</div>
+          </div>
+        </div>
       </div>
 
       <div class="mem-card">
@@ -1183,8 +1375,7 @@
             <div class="mem-row-desc" id="mem-usage">共 0 字 / 上限 4000 字</div>
           </div>
           <div class="mem-mgmt">
-            <button type="button" class="btn-sm mem-btn-accent" id="btn-mem-evolve">从对话提炼</button>
-            <button type="button" class="btn-sm" id="btn-mem-edit">写一段</button>
+            <button type="button" class="btn-sm mem-btn-accent" id="btn-mem-assist" data-legacy-id="btn-mem-evolve">让模型帮忙</button>
             <button type="button" class="btn-sm" id="btn-mem-more" aria-label="更多操作">⋯</button>
           </div>
         </div>
@@ -1194,35 +1385,35 @@
           <button type="button" class="mem-menu-item" data-act="import">导入</button>
           <button type="button" class="mem-menu-item" data-act="export">导出</button>
           <button type="button" class="mem-menu-item" data-act="history">历史版本</button>
-          <button type="button" class="mem-menu-item danger" data-act="reset">清空记忆</button>
         </div>
 
         <!-- 查看态：按段渲染（段定义来自接口，加新段不用改这里） -->
         <div id="mem-view" class="mem-view"></div>
 
-        <!-- 编辑态：一次只编辑一段 -->
-        <div id="mem-edit" class="hidden">
-          <div class="mem-block">
-            <div class="mem-block-head">
-              <span id="mem-edit-title">编辑</span>
-              <span class="mem-count" id="mem-edit-count">0</span>
-            </div>
-            <textarea id="mem-work" rows="5"></textarea>
-            <textarea id="mem-personal" rows="5" class="hidden"></textarea>
-            <textarea id="mem-focus" rows="5" class="hidden"></textarea>
-            <textarea id="mem-recent" rows="6" class="hidden"></textarea>
-            <div class="mem-hint" id="mem-edit-hint"></div>
+        <!-- 自动记忆候选：人工确认后才进入 active 记忆 -->
+        <div id="mem-candidates" class="hidden">
+          <div class="mem-subhead">
+            <span>自动记忆待确认</span>
+            <span class="mem-count" id="mem-candidates-count"></span>
           </div>
+          <div id="mem-candidates-list"></div>
+        </div>
 
-          <div class="mem-tool">
-            <div class="mem-tool-head">用模型整理一段自述</div>
-            <textarea id="mem-raw" rows="3" placeholder="一段自述或工作总结"></textarea>
-            <div class="mem-tool-actions">
-              <button type="button" class="btn-sm" id="btn-mem-extract">整理成这一段</button>
-              <span class="mem-hint">整理结果会填进上面，你确认后才保存</span>
-            </div>
+        <!-- 让模型帮忙：一个入口、两种来源（最近对话 / 贴一段），结果都进下面的待勾选列表 -->
+        <div id="mem-assist" class="mem-assist hidden">
+          <div class="mem-assist-head">
+            <span>让模型帮忙整理</span>
+            <button type="button" class="btn-icon mem-assist-close" id="btn-mem-assist-close" aria-label="收起">&times;</button>
           </div>
-          <pre class="mem-warn hidden" id="mem-warn"></pre>
+          <div class="mem-assist-sources">
+            <button type="button" class="mem-assist-src active" data-src="conversation">最近的对话</button>
+            <button type="button" class="mem-assist-src" data-src="text">我贴一段</button>
+          </div>
+          <textarea id="mem-assist-text" rows="3" class="hidden" placeholder="贴一段自述或工作总结"></textarea>
+          <div class="mem-tool-actions">
+            <button type="button" class="btn-sm btn-accent" id="btn-mem-assist-run">提炼</button>
+            <span class="mem-hint" id="mem-assist-hint">从最近的对话里找出值得长期记住的内容，先给你勾选，确认后才入库</span>
+          </div>
         </div>
 
         <!-- 进化：模型从对话里提炼出的提议，勾选后才入库 -->
@@ -1257,6 +1448,14 @@
           </div>
         </div>
         <div id="mem-import-preview" class="mem-preview hidden"></div>
+
+        <!-- 危险操作单独一块：不和导入/导出/历史混在一个菜单里 -->
+        <div class="mem-danger">
+          <div class="mem-danger-text">
+            清空会删除全部四段内容。清空前会自动留档，可在「历史版本」里恢复。
+          </div>
+          <button type="button" class="btn-sm mem-danger-btn" id="btn-mem-danger-reset">清空全部记忆</button>
+        </div>
       </div>
 
     </div>
@@ -1270,7 +1469,7 @@
 <!-- 上传技能弹窗：安装结果三态（已安装 / 待确认 / 已拦截） -->
 <div id="modal-skill-upload" class="modal hidden">
   <div class="modal-overlay"></div>
-  <div class="modal-content modal-setting">
+  <div class="modal-content">
     <div class="modal-header">
       <h3 id="skill-upload-title">上传本地技能</h3>
       <button class="btn-icon modal-close">&times;</button>
@@ -1282,6 +1481,41 @@
       </p>
       <button class="btn-sm btn-accent" id="btn-skill-pick-file">选择文件</button>
       <span id="skill-upload-file" style="margin-left:8px;font-size: var(--fs-sm);color:var(--text-muted);"></span>
+    </div>
+  </div>
+</div>
+
+<!-- 新建/编辑个人智能体：通用能力池只读，这里只写自己的个人池 -->
+<div id="modal-agent-edit" class="modal hidden">
+  <div class="modal-overlay"></div>
+  <div class="modal-content">
+    <div class="modal-header">
+      <h3 id="agent-edit-title">新建智能体</h3>
+      <button class="btn-icon modal-close">&times;</button>
+    </div>
+    <div class="modal-body">
+      <p style="color:var(--text-muted);font-size:var(--fs-base);margin:0 0 16px;">
+        个人智能体只有你自己能看到和使用；名字用英文（2–40 字符），不能和平台内置智能体重名。建好后到「智能体」页勾选即可委派。
+      </p>
+      <div class="cfg-card" style="display:flex;flex-direction:column;gap:12px;">
+        <label class="cfg-row"><span>名称</span>
+          <input id="agent-edit-name" class="cfg-input" placeholder="如 my_writer" maxlength="40" autocomplete="off">
+        </label>
+        <label class="cfg-row"><span>一句话说明</span>
+          <input id="agent-edit-desc" class="cfg-input" placeholder="这个智能体擅长做什么" maxlength="120" autocomplete="off">
+        </label>
+        <label class="cfg-row" style="align-items:flex-start;"><span>提示词</span>
+          <textarea id="agent-edit-prompt" class="cfg-input" rows="8" placeholder="定义它的角色、职责和输出要求。例如：你是一位合同审查助手，只输出风险点，不改写原文。"></textarea>
+        </label>
+        <label class="cfg-row"><span>可用技能</span>
+          <input id="agent-edit-skills" class="cfg-input" placeholder="选填，英文逗号分隔，如 document,web-fetch" autocomplete="off">
+        </label>
+        <div id="agent-edit-msg" style="font-size:var(--fs-sm);color:var(--danger);min-height:18px;"></div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button class="btn-sm" id="btn-agent-edit-cancel">取消</button>
+          <button class="btn-sm btn-accent" id="btn-agent-edit-save">保存</button>
+        </div>
+      </div>
     </div>
   </div>
 </div>
@@ -1299,6 +1533,92 @@
       <div id="tts-current" class="tts-current"></div>
       <div id="tts-voice-list" class="cfg-card tts-voice-list"></div>
     </div>
+  </div>
+</div>
+
+<!-- 统一设置弹窗：左侧分类导航 + 右侧内容舞台。旧弹窗的内容节点由 JS 搬进舞台，
+     事件绑定跟着节点走、不重写。前两类（账号/模型）已迁移，其余三类先占位。 -->
+<div id="modal-settings-hub" class="modal hidden">
+  <div class="modal-overlay"></div>
+  <div class="modal-content settings-hub">
+    <aside class="hub-nav">
+      <h3 class="hub-title">设置</h3>
+      <button class="hub-nav-item active" data-cat="password" type="button">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span>修改密码</span>
+      </button>
+      <button class="hub-nav-item" data-cat="general" type="button">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>通用设置</span>
+      </button>
+      <button class="hub-nav-item drawer-item-admin hidden" data-cat="appnet" type="button">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg><span>应用联网</span>
+      </button>
+      <button class="hub-nav-item drawer-item-admin hidden" data-cat="users" type="button">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span>用户管理</span>
+      </button>
+      <button class="hub-nav-item" data-cat="config" type="button">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg><span>模型</span>
+      </button>
+      <button class="hub-nav-item" data-cat="mcp" type="button">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 12h8M12 8v8"/><circle cx="12" cy="12" r="9"/></svg><span>MCP 服务</span>
+      </button>
+      <button class="hub-nav-item" data-cat="secrets" type="button">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 3l4 4M14 6l4 4"/></svg><span>个人密钥</span>
+      </button>
+      <button class="hub-nav-item" data-cat="skills" type="button">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg><span>技能</span>
+      </button>
+      <button class="hub-nav-item" data-cat="agents" type="button">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>智能体</span>
+      </button>
+      <button class="hub-nav-item" data-cat="memory" type="button">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5a4 4 0 0 0-4 4v1a3 3 0 0 0 0 6v1a4 4 0 0 0 8 0v-1a3 3 0 0 0 0-6V9a4 4 0 0 0-4-4z"/><path d="M9 10h6M9 14h6"/></svg><span>记忆</span><i class="hub-dot hidden" id="hub-mem-dot" aria-hidden="true"></i>
+      </button>
+      <button class="hub-nav-item" data-cat="tts" type="button">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg><span>朗读</span>
+      </button>
+    </aside>
+    <section class="hub-main">
+      <header class="hub-header">
+        <h3 id="hub-cat-title">修改密码</h3>
+        <button class="btn-icon modal-close" type="button">&times;</button>
+      </header>
+      <div class="hub-stage" id="hub-stage">
+        <section class="hub-panel active" data-panel="password"></section>
+        <section class="hub-panel" data-panel="general"></section>
+        <section class="hub-panel" data-panel="appnet">
+          <div class="appnet-panel">
+            <p class="appnet-hint">生成应用默认只能访问同源；Agent 终端也遵守这里的域名白名单。浏览器面板可访问任意公网链接（本机/内网仍拒绝）。需要访问外部 API 时把域名加到下面，保存后重新打开/刷新应用预览才生效。</p>
+            <textarea id="appnet-domains" class="appnet-textarea" spellcheck="false"
+              placeholder="api.example.com&#10;*.example.org&#10;https://api.example.com"></textarea>
+            <p class="appnet-hint">密钥作用域（可选）：一行一个域名，冒号后写允许引用的密钥名。未配置作用域的域名保持旧行为（允许该用户全部密钥）。</p>
+            <textarea id="appnet-scopes" class="appnet-textarea appnet-scopes" spellcheck="false"
+              placeholder="api.example.com: weather_key&#10;*.example.org: map_key, token"></textarea>
+            <div class="appnet-actions">
+              <button type="button" id="appnet-save" class="btn-sm btn-accent">保存白名单与作用域</button>
+              <span id="appnet-status" class="appnet-status"></span>
+            </div>
+            <p class="appnet-note">只填域名，不要带路径；用 <code>*.example.com</code> 放行子域名。不要放行不信任的域名——白名单内的站点可以收到应用发出的请求。需要密钥的 API 走 <code>/api/apps/net/fetch</code>，请求头写 <code>{secret:名字}</code>；密钥在 MCP 服务的「个人密钥」里保存。</p>
+            <p class="appnet-hint">每 app 联网白名单（可选）：一行一个应用，冒号后写允许访问的域名。未配置的 app 继续使用上面的全局白名单。</p>
+            <textarea id="appnet-apps" class="appnet-textarea appnet-scopes" spellcheck="false"
+              placeholder="weather_app: api.open-meteo.com&#10;map_app: *.example.org"></textarea>
+            <div class="appnet-egress-head">
+              <b>出口审计</b>
+              <button type="button" id="appnet-egress-refresh" class="btn-sm">刷新</button>
+              <span id="appnet-egress-quota" class="appnet-status"></span>
+            </div>
+            <div id="appnet-egress-list" class="appnet-egress-list">加载中…</div>
+          </div>
+        </section>
+        <section class="hub-panel" data-panel="users"></section>
+        <section class="hub-panel" data-panel="config"></section>
+        <section class="hub-panel" data-panel="mcp"></section>
+        <section class="hub-panel" data-panel="secrets"></section>
+        <section class="hub-panel" data-panel="skills"></section>
+        <section class="hub-panel" data-panel="agents"></section>
+        <section class="hub-panel" data-panel="memory"></section>
+        <section class="hub-panel" data-panel="tts"></section>
+      </div>
+    </section>
   </div>
 </div>
 
@@ -1322,12 +1642,17 @@
 <script src="/static/js/11e-avatar-shapes.js"></script>
 <script src="/static/js/11d-avatar-panel.js"></script>
 <script src="/static/js/13-skill-panel.js"></script>
+<script src="/static/js/13b-skill-hub.js"></script>
 <script src="/static/js/16-mcp-panel.js"></script>
 <script src="/static/js/14-msg-nav.js"></script>
 <script src="/static/js/17-tts.js"></script>
 <script src="/static/js/18-context-usage.js"></script>
 <script src="/static/js/19-token-usage.js"></script>
 <script src="/static/js/20-tts-settings.js"></script>
+<script src="/static/vendor/xterm/xterm.js"></script>
+<script src="/static/js/21-preview-dock.js"></script>
 <script src="/static/js/12-theme-init.js"></script>
+<script src="/static/js/23-settings-hub.js"></script>
+<script src="/static/js/26-app-network.js"></script>
 </body>
 </html>

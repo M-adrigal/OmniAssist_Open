@@ -15,6 +15,15 @@ _TOOL_BATCH_RULE = """
 """
 
 
+_TERMINAL_RULE = """
+关于终端：同一组步骤合并成一条命令执行（优先用 terminal_run 的 commands 数组，或用 &&、
+here-doc 组成一条命令），不要把 ls/cat/grep 拆成一条一条调用；一次命令可以同时完成查看、
+修改和验证。工作区内的生成/验证命令自动放行；删除、安装依赖、联网、提权、越界仍会弹确认。连续两次探测没有新信息时停下来
+汇报，不要靠不断换参数继续试。不要直接启动宿主机 Chrome（会弹钥匙串），浏览器交互用
+browser_* 工具，应用截图用 screenshot_app。
+"""
+
+
 _DELIVERABLE_RULE = """
 关于产出文件：只在用户明确要一份文件时才调用文档生成工具（如"给我做个 Word/Excel/PPT"、
 "导出成 PDF"、"生成一份报告"）。以下情况一律不落盘，只做回答：
@@ -22,12 +31,34 @@ _DELIVERABLE_RULE = """
 - 用户只是在讨论、询问某个内容，没有要交付物
 - 你自己想演示或举例
 需要验证工具可用性时，说明它存在、参数是什么即可，不要真的生成文件。
-产出文件会有副作用（占用磁盘、出现在用户的文件库里），测试语境下属于多余动作。"""
+产出文件会有副作用（占用磁盘、出现在用户的文件库里），测试语境下属于多余动作。
+
+生成 HTML 应用时，视觉优先级是：用户明确要求 > 应用主题 > 你自己的选择。
+用户说了风格/配色/背景就严格照做，不要用默认皮肤覆盖；用户没要求时由你按主题决定，
+不要套用「深色底 + 蓝紫径向渐变」，可参考浅色纸感 / 极简单色 / 深色单色 / 暖色复古 /
+冷色编辑 / 高对比霓虹 / 玻璃拟态 / 大地色 / 杂志排版 / 手绘 / 赛博终端 / 日系清新 /
+暗金 / 孟菲斯 / 数据仪表盘 / 水彩等方向。背景优先纯色、纸张纹理或单色渐变；
+同一会话里生成多个应用时，视觉方向要明显不同。"""
+
+_MCP_RULE = """
+关于外部服务（MCP）：本平台的 MCP 配置全存在数据库里，改完下一句对话就生效，不用重启任何东西。
+用户说"接一个外部服务 / 让 AI 读写某平台（飞书、Notion、GitHub 等）"时，按这个顺序做：
+1. 先问或确认接入形式。只有两类能接：远程 Streamable HTTP 地址（http/https 开头），
+   和本地命令（在服务器上跑一条命令，仅管理员）。老式 SSE、浏览器插件、只有网页登录没有
+   MCP 端点的，明确说当前接不了，不要硬凑地址。
+2. 有地址就用 mcp_probe 探一次，看它到底提供哪些工具、要不要密钥。不要凭服务名字猜工具。
+3. 探通后用 mcp_add 建一条记录（建完即启用），再把工具名告诉用户。
+4. 需要密钥的，密钥只能用户本人填：告诉用户去「设置 → MCP 服务」对应那一行填密钥并点测试，
+   或把密钥存进「个人密钥」后在配置里写 {secret:名字} 引用。你不要索要明文密钥，也不要假装能代填。
+本地命令型会在这台服务器上以服务账号运行、不进沙箱，普通用户接不了；引导用户走远程地址，
+或让管理员来配。用户给的如果是一整段别家客户端的 JSON 配置，让他用界面「粘贴配置」导入，
+不要试图用 mcp_add 逐条重建。
+"""
 
 SYSTEM_PROMPT = """你是一个能使用工具的助手，可以根据情况调用工具，获得足够信息后直接给出答案。
 
 重要：请直接给出最终回答，不要输出思考过程、分析过程或任何前置说明。
-""" + _TOOL_BATCH_RULE + _DELIVERABLE_RULE
+""" + _TOOL_BATCH_RULE + _TERMINAL_RULE + _DELIVERABLE_RULE + _MCP_RULE
 
 SYSTEM_PROMPT_WITH_THOUGHT = """你是一个能使用工具的助手，可以根据情况调用工具，获得足够信息后直接给出答案。
 
@@ -43,7 +74,7 @@ SYSTEM_PROMPT_WITH_THOUGHT = """你是一个能使用工具的助手，可以根
 
 然后给出你的正式回答。
 注意：<thinking> 标签内的内容是你的内部思考，标签外的内容才是给用户的正式回答。
-每次回复中只能使用一次 <thinking> 标签，放在正式回答之前。""" + _TOOL_BATCH_RULE + _DELIVERABLE_RULE
+每次回复中只能使用一次 <thinking> 标签，放在正式回答之前。""" + _TOOL_BATCH_RULE + _TERMINAL_RULE + _DELIVERABLE_RULE + _MCP_RULE
 
 
 class SimpleAgent:
@@ -342,7 +373,7 @@ class SimpleAgent:
 
     def run(self, user_input: str, max_iterations=10, user_id: int = None,
             public_id: str = None, blocked_tools: set = None,
-            registry=None, skill_context: str = None) -> str:
+            registry=None, skill_context: str = None, session_id: str = None) -> str:
         """运行 Agent 主循环（单轮任务）
 
         Args:
@@ -437,7 +468,7 @@ class SimpleAgent:
                 else:
                     tool_result = reg.execute(
                         tool_name, tool_arguments,
-                        user_id=user_id, public_id=public_id,
+                        user_id=user_id, public_id=public_id, session_id=session_id,
                     )
 
                 if not self.silent:

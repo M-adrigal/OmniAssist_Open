@@ -477,6 +477,22 @@ async function botAvatarLoadConfig() {
 
 /* ===== 执行态悬浮头像 ===== */
 
+const BOT_SESSION_AVATAR_KEY = 'sessionAvatarEnabled';
+
+/** 会话内形象开关：默认开；主页欢迎页的大形象不受它控制。 */
+function botAvatarSessionEnabled() {
+  try { return localStorage.getItem(BOT_SESSION_AVATAR_KEY) !== '0'; } catch (e) { return true; }
+}
+
+function botAvatarSetSessionEnabled(on) {
+  try { localStorage.setItem(BOT_SESSION_AVATAR_KEY, on ? '1' : '0'); } catch (e) { /* 隐私模式 */ }
+  if (on) {
+    botAvatarFloatSync();
+  } else {
+    botAvatarFloatHide();
+  }
+}
+
 function botAvatarFloatEl() {
   return document.getElementById('chat-bot-float');
 }
@@ -637,6 +653,7 @@ function botAvatarFloatBusy() {
 }
 
 function botAvatarFloatShow(name) {
+  if (!botAvatarSessionEnabled()) { botAvatarFloatHide(); return; }
   const el = botAvatarFloatEl();
   const api = botAvatarApi();
   if (!el || !api) return;
@@ -769,7 +786,7 @@ function botAvatarFloatRest() {
  */
 function botAvatarFloatFromEvent(parsed) {
   // 后台会话的事件也走这里：先判「当前会话是不是在跑」，不是就当没发生
-  if (!parsed || !botAvatarFloatBusy()) return;
+  if (!botAvatarSessionEnabled() || !parsed || !botAvatarFloatBusy()) return;
 
   const t = parsed.type;
   if (t === 'thought') return botAvatarFloatShow('thinking');
@@ -801,6 +818,7 @@ function botAvatarFloatSettle(kind) {
 
 /** 按会话当前状态对齐悬浮头像（切换会话、回到欢迎页时调用）。 */
 function botAvatarFloatSync() {
+  if (!botAvatarSessionEnabled()) { botAvatarFloatHide(); return; }
   if (botAvatarFloatBusy()) {
     // 判「可见」而不是判「有没有 handle」：收起时画布要 320ms 后才销毁，
     // 这期间 handle 还在、元素已经淡出，只看 handle 会把头像留在收起态。

@@ -16,7 +16,7 @@
 2. 手动把对应子目录复制到 `agent/skills/user/{你的user_id}/<技能名>/`。
 
 ## 使用前必须设置自己的密钥
-安装后先通过 `set_user_secret` 写入你的凭据（仅对你自己可见），例如某需要 Key 的技能：
+安装后模型可 `declare_secret` 声明变量，你在「设置 → 个人密钥」填写（仅对你自己可见），例如某需要 Key 的技能：
 
 - `<skill>_api_host`：该技能的 API host
 - `<skill>_api_key`：你的 API Key
@@ -26,4 +26,4 @@
 
 > 也可不装模板、完全自己写：在你自己的技能目录里新建 SKILL.md + scripts，
 > 把 key/host 直接写进 http_config 的 URL（内联方式），同样可用。
-> 但用 `set_user_secret` 管理密钥更安全（加密存储、不落明文到脚本）。
+> 密钥统一在「设置 → 个人密钥」加密保存，不落明文到脚本。

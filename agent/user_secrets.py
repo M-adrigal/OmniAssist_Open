@@ -34,6 +34,18 @@ def _conn() -> sqlite3.Connection:
     conn = sqlite3.connect(_DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
+    # 兼容旧表：模型只能声明变量名，值由用户填写；pending 需要元数据列。
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(user_secrets)").fetchall()}
+        if "description" not in cols:
+            conn.execute("ALTER TABLE user_secrets ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+        if "required_by" not in cols:
+            conn.execute("ALTER TABLE user_secrets ADD COLUMN required_by TEXT NOT NULL DEFAULT ''")
+        if "status" not in cols:
+            conn.execute("ALTER TABLE user_secrets ADD COLUMN status TEXT NOT NULL DEFAULT 'filled'")
+        conn.commit()
+    except Exception:
+        pass
     return conn
 
 
@@ -47,7 +59,9 @@ def set_user_secret(user_id: int, key_name: str, value: str) -> bool:
     Returns:
         bool: 是否成功
     """
-    if not key_name or value is None:
+    key_name = str(key_name or "").strip()
+    # 空值/纯空白不覆盖已有密钥：用户清空输入框按保存时，旧值必须原样保留。
+    if not key_name or value is None or not str(value).strip():
         return False
     try:
         encrypted = _encrypt(value, _DATA_DIR)
@@ -61,7 +75,8 @@ def set_user_secret(user_id: int, key_name: str, value: str) -> bool:
             "INSERT INTO user_secrets (user_id, key_name, encrypted_value, created_at, updated_at) "
             "VALUES (?, ?, ?, ?, ?) "
             "ON CONFLICT(user_id, key_name) DO UPDATE SET "
-            "encrypted_value=excluded.encrypted_value, updated_at=excluded.updated_at",
+            "encrypted_value=excluded.encrypted_value, status='filled', "
+            "updated_at=excluded.updated_at",
             (user_id, key_name, encrypted, now, now),
         )
         conn.commit()
@@ -69,6 +84,55 @@ def set_user_secret(user_id: int, key_name: str, value: str) -> bool:
     except Exception as e:
         logger.error(f"写入用户密钥失败(user={user_id}, key={key_name}): {e}")
         return False
+    finally:
+        conn.close()
+
+
+def declare_user_secret(user_id: int, key_name: str, description: str = "",
+                        required_by: str = "") -> bool:
+    """模型只能声明一个待填写变量，不能写入值；已存在则只补元数据。"""
+    key_name = str(key_name or "").strip()
+    if not key_name or not re.match(r"^[A-Za-z0-9_\-]+$", key_name):
+        return False
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn = _conn()
+    try:
+        row = conn.execute(
+            "SELECT status FROM user_secrets WHERE user_id=? AND key_name=?",
+            (user_id, key_name),
+        ).fetchone()
+        if row:
+            conn.execute(
+                "UPDATE user_secrets SET description=?, required_by=?, updated_at=? "
+                "WHERE user_id=? AND key_name=?",
+                (description or "", required_by or "", now, user_id, key_name),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO user_secrets "
+                "(user_id, key_name, encrypted_value, description, required_by, status, created_at, updated_at) "
+                "VALUES (?, ?, '', ?, ?, 'pending', ?, ?)",
+                (user_id, key_name, description or "", required_by or "", now, now),
+            )
+        conn.commit()
+        return True
+    except Exception as e:
+        logger.error(f"声明用户密钥失败(user={user_id}, key={key_name}): {e}")
+        return False
+    finally:
+        conn.close()
+
+
+def list_user_secret_meta(user_id: int) -> list:
+    """给 UI/模型看的元数据：名字、状态、说明；不含明文。"""
+    conn = _conn()
+    try:
+        rows = conn.execute(
+            "SELECT key_name, description, required_by, status, created_at, updated_at "
+            "FROM user_secrets WHERE user_id=? ORDER BY key_name",
+            (user_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
     finally:
         conn.close()
 
@@ -136,7 +200,8 @@ def list_user_secrets_masked(user_id: int) -> dict:
     conn = _conn()
     try:
         rows = conn.execute(
-            "SELECT key_name, encrypted_value FROM user_secrets WHERE user_id=?",
+            "SELECT key_name, encrypted_value FROM user_secrets "
+            "WHERE user_id=? AND status != 'pending' AND encrypted_value != ''",
             (user_id,),
         ).fetchall()
         return {r["key_name"]: _mask(_decrypt(r["encrypted_value"], _DATA_DIR)) for r in rows}
@@ -172,3 +237,21 @@ def resolve_user_secrets_in_template(text: str, user_id: int = None) -> str:
         return get_tool_secrets().get(key_name, "")
 
     return _SECRET_RE.sub(replacer, text)
+
+
+def resolve_user_secrets_in_mapping(data: dict, user_id: int = None) -> dict:
+    """对一个字典的每个字符串值解析 {secret:key_name} 占位符（键名不动）。
+
+    MCP 的自定义请求头与本地命令的环境变量都是 dict，和 HTTP 技能的 header 一样
+    需要按当前用户把占位符换成他的密钥。密钥只存个人密钥那一份，MCP 配置里写
+    {secret:名字} 引用即可，避免同一把钥匙在两处各存一份、改一处另一处还是旧的。
+
+    非字符串值原样保留，返回新字典不改入参。
+    """
+    if not isinstance(data, dict):
+        return {}
+    return {
+        k: resolve_user_secrets_in_template(v, user_id) if isinstance(v, str) else v
+        for k, v in data.items()
+    }
+

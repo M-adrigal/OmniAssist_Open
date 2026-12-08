@@ -134,12 +134,17 @@ async function uploadFiles(fileList) {
   // 标题给个中性的「文件对话」，等用户真的发了第一句话，后端会归纳成主题。
   if (!state.currentSessionId) {
     try {
-      const s = await API.post('/api/sessions', { title: '文件对话' });
+      const s = await API.post('/api/sessions', { title: '文件对话', workspace_id: state.draftWorkspaceId || null });
+      if (s.workspace_id) state.currentWorkspaceId = s.workspace_id;
       _adoptDraftContainer(s.id);
       state.currentSessionId = s.id;
+      if (typeof applyDefaultPermissionForSession === 'function') {
+        await applyDefaultPermissionForSession(s.id);
+      }
       refreshChatModelBadge();
       _saveCurrentSessionId();
       await loadSessions();
+      if (typeof loadWorkspaces === 'function') await loadWorkspaces();
       updateChatTitle();
     } catch (e) {
       showToast('创建会话失败: ' + e.message, 'error');
@@ -199,7 +204,6 @@ function _rebuildCloudFileSkeleton() {
       <select id="cloud-source-filter" class="cloud-filter-select" title="按来源方式筛选">
         <option value="">全部来源</option>
         <option value="generated">平台生成</option>
-        <option value="upload">用户上传</option>
       </select>
     </div>
     <div class="cloud-table-wrap">
@@ -214,9 +218,12 @@ function _rebuildCloudFileSkeleton() {
     </div>`;
 }
 
+
 async function loadCloudFiles() {
   // 确保骨架存在（从预览返回时 innerHTML 已破坏原有结构）
   _rebuildCloudFileSkeleton();
+  const titleEl = $('#modal-cloud-files .modal-header h3');
+  if (titleEl) titleEl.textContent = '我的文件库';
 
   const search = $('#cloud-search') ? $('#cloud-search').value.trim() : '';
   const tbody = $('#cloud-table-body');
@@ -319,7 +326,7 @@ function renderCloudFiles(files) {
   tbody.querySelectorAll('.btn-preview').forEach(btn => {
     btn.addEventListener('click', () => {
       const f = files[parseInt(btn.dataset.idx)];
-      if (f) previewOutputFile(f.path, f.name);
+      if (f) previewOutputFile(f.path, f.name, f.session_id, f.owner);
     });
   });
 

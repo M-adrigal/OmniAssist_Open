@@ -27,6 +27,7 @@ import uuid
 from fastapi import APIRouter, HTTPException, Request
 
 from server.models import (
+    MemoryAutoUpdate,
     MemoryEnabledUpdate,
     MemoryEvolveRequest,
     MemoryEvolveResponse,
@@ -46,7 +47,7 @@ router = APIRouter(prefix="/api/memory", tags=["memory"])
 
 
 def _store():
-    from server import memory_store
+    from server.stores import memory as memory_store
     return memory_store
 
 
@@ -62,6 +63,8 @@ def _respond(mem: dict, with_versions: bool = False) -> MemoryResponse:
         items=mem.get("items") or {},
         registry=ms.SECTION_REGISTRY,
         enabled=mem.get("enabled", 1),
+        auto_enabled=mem.get("auto_enabled", 1),
+        candidates=mem.get("candidates", []),
         updated_at=mem.get("updated_at"),
         text=ms.render_text(flat),
         total_chars=sum(len(str(v or "").strip()) for v in flat.values()),
@@ -72,12 +75,13 @@ def _respond(mem: dict, with_versions: bool = False) -> MemoryResponse:
         },
         version_count=mem.get("version_count", 0),
         versions=mem.get("versions", []),
+        auto_state=mem.get("auto_state") or None,
     )
 
 
 @router.get("", response_model=MemoryResponse)
 def get_memory(request: Request):
-    from server import memory_store
+    from server.stores import memory as memory_store
     user = require_login(request)
     mem = memory_store.get_memory(user["db_id"])
     mem["versions"] = [
@@ -89,7 +93,7 @@ def get_memory(request: Request):
 @router.put("", response_model=MemoryResponse)
 def put_memory(body: MemoryUpdate, request: Request):
     """整份覆盖各段内容。不带 enabled —— 开关走单独接口。"""
-    from server import memory_store
+    from server.stores import memory as memory_store
     user = require_login(request)
     sections = dict(body.sections or {})
     # 老字段优先合并进来：老前端还在发 work/personal/...，不能让它静默失效
@@ -107,7 +111,7 @@ def put_memory(body: MemoryUpdate, request: Request):
 @router.post("/item", response_model=MemoryResponse)
 def add_memory_item(body: MemoryItemRequest, request: Request):
     """往某个段追加一条。只动这一段，其它段不受影响。"""
-    from server import memory_store
+    from server.stores import memory as memory_store
     user = require_login(request)
     try:
         saved = memory_store.add_entry(user["db_id"], body.section_key, body.content or "")
@@ -123,7 +127,7 @@ def delete_memory_item(entry_id: int, request: Request):
     id 走 query 而不是请求体：DELETE 带 body 在中间层（代理 / CDN）上被吞掉
     是常见事故，而这个接口只有一个参数，没必要冒这个险。
     """
-    from server import memory_store
+    from server.stores import memory as memory_store
     user = require_login(request)
     if not entry_id:
         raise HTTPException(status_code=400, detail="缺少条目 id")
@@ -134,10 +138,28 @@ def delete_memory_item(entry_id: int, request: Request):
     return _respond(saved)
 
 
+@router.get("/status")
+def memory_status(request: Request):
+    """轻量状态：给前端轮询「有没有新候选 / 上次自动记忆结果」用。
+
+    不复用 GET /api/memory —— 那个要渲染整份文本、查 30 个版本，5 秒轮询太重。
+    """
+    from server.stores import memory as memory_store
+    user = require_login(request)
+    mem = memory_store.get_memory(user["db_id"])
+    return {
+        "enabled": int(mem.get("enabled", 1) or 0),
+        "auto_enabled": int(mem.get("auto_enabled", 1) or 0),
+        "candidates": len(mem.get("candidates") or []),
+        "version_count": int(mem.get("version_count") or 0),
+        "auto_state": mem.get("auto_state") or {},
+    }
+
+
 @router.get("/versions", response_model=MemoryResponse)
 def list_memory_versions(request: Request):
     """版本列表 + 当前内容。正文要拿某一版用下面的 /versions/{id}。"""
-    from server import memory_store
+    from server.stores import memory as memory_store
     user = require_login(request)
     mem = memory_store.get_memory(user["db_id"])
     mem["versions"] = [
@@ -148,7 +170,7 @@ def list_memory_versions(request: Request):
 
 @router.get("/versions/{version_id}")
 def get_memory_version(version_id: int, request: Request):
-    from server import memory_store
+    from server.stores import memory as memory_store
     user = require_login(request)
     text = memory_store.get_version(user["db_id"], version_id)
     if text is None:
@@ -159,7 +181,7 @@ def get_memory_version(version_id: int, request: Request):
 @router.post("/versions/{version_id}/restore", response_model=MemoryResponse)
 def restore_memory_version(version_id: int, request: Request):
     """恢复到某一版。恢复本身也会留档（想退回恢复前有路可走）。"""
-    from server import memory_store
+    from server.stores import memory as memory_store
     user = require_login(request)
     try:
         saved = memory_store.restore_version(user["db_id"], version_id)
@@ -180,16 +202,53 @@ def set_memory_enabled(body: MemoryEnabledUpdate, request: Request):
     关 ≠ 删。这是 ChatGPT「关闭记忆不会删除过去的对话」那条口径：
     开关是「用不用」，重置才是「清不清」。
     """
-    from server import memory_store
+    from server.stores import memory as memory_store
     user = require_login(request)
     memory_store.set_enabled(user["db_id"], body.enabled)
     return _respond(memory_store.get_memory(user["db_id"]))
 
 
+@router.post("/auto", response_model=MemoryResponse)
+def set_auto_memory(body: MemoryAutoUpdate, request: Request):
+    """自动提取总开关。关掉后不再从对话产生候选，已有记忆保留。"""
+    from server.stores import memory as memory_store
+    user = require_login(request)
+    memory_store.set_auto_enabled(user["db_id"], body.enabled)
+    return _respond(memory_store.get_memory(user["db_id"]))
+
+
+@router.get("/candidates", response_model=MemoryResponse)
+def get_memory_candidates(request: Request):
+    from server.stores import memory as memory_store
+    user = require_login(request)
+    return _respond(memory_store.get_memory(user["db_id"]))
+
+
+@router.post("/candidates/{entry_id}/accept", response_model=MemoryResponse)
+def accept_memory_candidate(entry_id: int, request: Request):
+    from server.stores import memory as memory_store
+    user = require_login(request)
+    try:
+        saved = memory_store.accept_candidate(user["db_id"], entry_id)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except memory_store.MemoryTooLong as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return _respond(saved)
+
+
+@router.post("/candidates/{entry_id}/reject", response_model=MemoryResponse)
+def reject_memory_candidate(entry_id: int, request: Request):
+    from server.stores import memory as memory_store
+    user = require_login(request)
+    saved = memory_store.reject_candidate(user["db_id"], entry_id)
+    return _respond(saved)
+
+
 @router.post("/reset", response_model=MemoryResponse)
 def reset_memory(request: Request):
     """清空所有段。清空前的版本会留档 —— 重置第一次变成可撤销的操作。"""
-    from server import memory_store
+    from server.stores import memory as memory_store
     user = require_login(request)
     saved = memory_store.reset_memory(user["db_id"])
     saved["versions"] = [
@@ -213,7 +272,7 @@ def evolve_memory(body: MemoryEvolveRequest, request: Request):
     """
     import uuid as _uuid
 
-    from server import memory_store
+    from server.stores import memory as memory_store
     user = require_login(request)
     uid = user["db_id"]
 
@@ -249,7 +308,7 @@ def evolve_memory(body: MemoryEvolveRequest, request: Request):
         )
 
     try:
-        from server.usage_store import make_sink as _make_sink
+        from server.stores.usage import make_sink as _make_sink
         llm.usage_sink = _make_sink(
             user_id=uid, session_id=None, run_id=_uuid.uuid4().hex[:12],
             provider_name=cfg.get("provider_name", ""),
@@ -284,7 +343,7 @@ def evolve_memory(body: MemoryEvolveRequest, request: Request):
 @router.post("/parse", response_model=MemoryParseResponse)
 def parse_memory(body: MemoryParseRequest, request: Request):
     """把粘贴进来的文本解析成各段（不落库，由前端填进编辑器给用户看一眼）。"""
-    from server import memory_store
+    from server.stores import memory as memory_store
     require_login(request)
     parsed = memory_store.parse_text(body.text or "")
     sec = parsed["sections"]
@@ -304,7 +363,7 @@ def extract_memory(body: MemoryExtractRequest, request: Request):
     写库的是人（PUT），模型只是帮把手。失败时原文会原样还回去 —— 用户
     敲进去的字一个都不能没，否则没人敢再往里贴东西。
     """
-    from server import memory_store
+    from server.stores import memory as memory_store
     user = require_login(request)
     src = (body.text or "").strip()
     if not src:
@@ -325,7 +384,7 @@ def extract_memory(body: MemoryExtractRequest, request: Request):
     # 用量埋点：这次调用不在任何会话里（session_id 为空），但一样要记账。
     # 不挂 sink 的话，记忆整理花掉的 token 会凭空消失，看板上对不上账。
     try:
-        from server.usage_store import make_sink as _make_sink
+        from server.stores.usage import make_sink as _make_sink
         llm.usage_sink = _make_sink(
             user_id=user["db_id"], session_id=None, run_id=uuid.uuid4().hex[:12],
             provider_name=cfg.get("provider_name", ""),

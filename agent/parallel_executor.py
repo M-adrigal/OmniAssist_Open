@@ -200,7 +200,7 @@ class ParallelToolExecutor:
         self._max_workers = max_workers if max_workers is not None else MAX_WORKERS
 
     def execute_batch(self, tool_calls: list, registry, user_id: int = None,
-                      public_id: str = None, usage_sink=None) -> list:
+                      public_id: str = None, usage_sink=None, session_id: str = None) -> list:
         """并行执行一批工具调用
 
         Args:
@@ -215,11 +215,12 @@ class ParallelToolExecutor:
                   {"name", "arguments", "result", "error", "tool_call_id"}
         """
         if self._max_workers <= 0 or len(tool_calls) <= 1:
-            return self._execute_sequential(tool_calls, registry, user_id, public_id, usage_sink)
+            return self._execute_sequential(tool_calls, registry, user_id, public_id, usage_sink, session_id)
 
-        return self._execute_parallel(tool_calls, registry, user_id, public_id, usage_sink)
+        return self._execute_parallel(tool_calls, registry, user_id, public_id, usage_sink, session_id)
 
-    def _execute_parallel(self, tool_calls, registry, user_id, public_id=None, usage_sink=None):
+    def _execute_parallel(self, tool_calls, registry, user_id, public_id=None, usage_sink=None,
+                          session_id=None):
         """并行执行（ThreadPoolExecutor + 双层额度）"""
         results = [None] * len(tool_calls)
 
@@ -231,7 +232,7 @@ class ParallelToolExecutor:
                 name = tc["function"]["name"]
                 args = json.loads(tc["function"]["arguments"])
                 f = executor.submit(self._execute_one_gated, registry, name, args, user_id,
-                                    public_id, usage_sink)
+                                    public_id, usage_sink, session_id)
                 futures.append((i, tc, f))
 
             for i, tc, f in futures:
@@ -252,7 +253,8 @@ class ParallelToolExecutor:
         return results
 
     @classmethod
-    def _execute_one_gated(cls, registry, name, args, user_id, public_id=None, usage_sink=None):
+    def _execute_one_gated(cls, registry, name, args, user_id, public_id=None, usage_sink=None,
+                           session_id=None):
         """带额度控制地执行单个工具。
 
         额度在 finally 里归还 —— 工具抛异常、超时、返回错误串都不影响归还。
@@ -267,12 +269,13 @@ class ParallelToolExecutor:
                 True,
             )
         try:
-            return cls._execute_one(registry, name, args, user_id, public_id, usage_sink)
+            return cls._execute_one(registry, name, args, user_id, public_id, usage_sink, session_id)
         finally:
             gate.release(user_id)
 
     @staticmethod
-    def _execute_one(registry, name, args, user_id, public_id=None, usage_sink=None):
+    def _execute_one(registry, name, args, user_id, public_id=None, usage_sink=None,
+                     session_id=None):
         """执行单个工具调用（线程安全）
 
         Args:
@@ -288,7 +291,7 @@ class ParallelToolExecutor:
         """
         try:
             result = registry.execute(name, args, user_id=user_id, public_id=public_id,
-                                      usage_sink=usage_sink)
+                                      usage_sink=usage_sink, session_id=session_id)
             if isinstance(result, dict):
                 result_str = json.dumps(result, ensure_ascii=False)
             else:
@@ -304,7 +307,8 @@ class ParallelToolExecutor:
         except Exception as e:
             return f"工具执行错误: {str(e)}", True
 
-    def _execute_sequential(self, tool_calls, registry, user_id, public_id=None, usage_sink=None):
+    def _execute_sequential(self, tool_calls, registry, user_id, public_id=None, usage_sink=None,
+                            session_id=None):
         """串行执行（降级模式，当 max_workers <= 0 或仅 1 个工具调用时使用）
 
         仍然逐个过额度：串行不等于免限流，否则「一次只发一个工具」就能绕过
@@ -319,6 +323,7 @@ class ParallelToolExecutor:
                 user_id,
                 public_id,
                 usage_sink,
+                session_id,
             )
             results.append({
                 "name": tc["function"]["name"],
@@ -330,7 +335,8 @@ class ParallelToolExecutor:
         return results
 
 
-def execute_gated(registry, name, args, user_id=None, public_id=None, usage_sink=None):
+def execute_gated(registry, name, args, user_id=None, public_id=None, usage_sink=None,
+                  session_id=None):
     """执行单个工具并过额度闸门。
 
     chat.py 里「只有一个待执行工具」的分支会直接调 registry.execute()，
@@ -340,5 +346,5 @@ def execute_gated(registry, name, args, user_id=None, public_id=None, usage_sink
         tuple: (result_str, error_flag)
     """
     return ParallelToolExecutor._execute_one_gated(
-        registry, name, args, user_id, public_id, usage_sink
+        registry, name, args, user_id, public_id, usage_sink, session_id
     )

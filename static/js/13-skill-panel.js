@@ -74,6 +74,10 @@ function renderSkillPanelList() {
   $$('#skill-panel-tabs .skill-panel-tab').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.tab === _skillPanelTab);
   });
+  // 按钮可见性跟着 tab 状态走，而不是只在点击时设置：
+  // 关掉面板再打开时 tab 仍是 agent，若不在渲染里同步，按钮会一直藏着。
+  const newBtn = $('#btn-agent-new');
+  if (newBtn) newBtn.style.display = isAgent ? '' : 'none';
 
   const rows = [];
   const push = (list, kind, key) => {
@@ -86,7 +90,17 @@ function renderSkillPanelList() {
     });
   };
   if (isAgent) {
-    push(_skillPanelData.agent, '智能体', 'agent');
+    // 个人池标「我的」，系统池标「智能体」——前者可编辑，后者只读
+    _skillPanelData.agent.forEach(s => {
+      const name = s.name || '';
+      if (!name) return;
+      const desc = s.description || '';
+      if (q && !name.toLowerCase().includes(q) && !desc.toLowerCase().includes(q)) return;
+      rows.push({
+        name, desc, enabled: s.enabled !== false,
+        kind: s.source === 'user' ? '我的' : '智能体', key: 'agent',
+      });
+    });
   } else {
     push(_skillPanelData.system, '系统', 'skill');
     push(_skillPanelData.user, '我的', 'skill');
@@ -101,18 +115,27 @@ function renderSkillPanelList() {
     const selected = isAgent
       ? state.selectedAgents.includes(r.name)
       : state.selectedSkills.includes(r.name);
+    // 个人智能体带「我的」标签，右侧给一个编辑按钮（系统内置的只读）
+    const mine = isAgent && r.kind === '我的';
     return `
       <div class="skill-row${selected ? ' selected' : ''}${r.enabled ? '' : ' disabled'}"
            data-name="${escapeAttr(r.name)}" data-kind="${r.key}" role="button" tabindex="0">
         <span class="skill-badge ${badgeColor(r.name)}">${escapeHtml(badgeInitial(r.name))}</span>
         <span class="skill-row-name">${escapeHtml(r.name)}<span class="skill-row-tag">${r.kind}</span></span>
         <span class="skill-row-desc">${escapeHtml(r.desc)}</span>
+        ${mine ? `<button class="agent-row-edit" data-edit="${escapeAttr(r.name)}" title="编辑">编辑</button>` : ''}
         <svg class="skill-row-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
       </div>`;
   }).join('');
 
   // 点行 = 选用/取消（禁用技能不可选）。选中态同步到 #file-chips 的 chip 行，
   // 用户在输入框上方点 × 也能反向取消这里的勾选。
+  box.querySelectorAll('.agent-row-edit').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();  // 不要同时切换选中态
+      openAgentEditor(btn.dataset.edit);
+    });
+  });
   box.querySelectorAll('.skill-row').forEach(row => {
     const toggle = () => {
       if (row.classList.contains('disabled')) return;
@@ -203,6 +226,9 @@ async function uploadSkillFile(file, acknowledge) {
       message: `「${data.name}」已安装（${data.scripts_count || 0} 个脚本），可在技能面板勾选使用`,
     });
     loadSkillPanel();   // 面板列表刷新
+    // 设置里的技能列表是另一份快照（_skillData），它可能正开着：
+    // 只刷面板的话，用户切回设置会觉得"刚装的技能没出现"，只能 F5。
+    if (typeof loadSkills === 'function') loadSkills();
   } catch (e) {
     renderSkillUploadResult(title, body, { status: 'error', message: e.message });
   }
@@ -263,6 +289,61 @@ function resetSkillUploadModal() {
   $('#btn-skill-pick-file').addEventListener('click', pickSkillFile);
 }
 
+// ===== 个人智能体编辑 =====
+let _agentEditing = null;  // null=新建，字符串=要编辑的名字
+let _agentEditFromSettings = false;  // 从设置弹窗进来，保存后要恢复并刷新它
+
+function openAgentEditor(name, fromSettings = false) {
+  const modal = $('#modal-agent-edit');
+  if (!modal) return;
+  _agentEditing = name || null;
+  _agentEditFromSettings = fromSettings;
+  // 两个面板各有自己的数据副本：设置弹窗走 _skillData，二级面板走 _skillPanelData。
+  // 从任一入口进来都要能找到记录。
+  const pool = (typeof _skillData !== 'undefined' && _skillData.agent?.length)
+    ? _skillData.agent : _skillPanelData.agent;
+  const found = name ? pool.find(a => a.name === name) : null;
+  $('#agent-edit-title').textContent = found ? `编辑智能体 · ${name}` : '新建智能体';
+  $('#agent-edit-name').value = found ? found.name : '';
+  $('#agent-edit-name').disabled = !!found;
+  $('#agent-edit-desc').value = found ? (found.description || '') : '';
+  $('#agent-edit-prompt').value = '';   // 列表接口不返回提示词，编辑时必须重新填
+  $('#agent-edit-skills').value = found ? (found.assigned_skills || []).join(',') : '';
+  $('#agent-edit-msg').textContent = '';
+  closeSkillPanel();   // 弹窗层级低于二级面板，先收面板
+  openModal('modal-agent-edit');
+}
+
+async function saveAgentEditor() {
+  const msg = $('#agent-edit-msg');
+  const name = ($('#agent-edit-name').value || '').trim();
+  const prompt = ($('#agent-edit-prompt').value || '').trim();
+  const skills = ($('#agent-edit-skills').value || '').split(',')
+    .map(s => s.trim()).filter(Boolean);
+  if (!name) { msg.textContent = '请填写名称'; return; }
+  if (!prompt) { msg.textContent = '请填写提示词'; return; }
+  msg.textContent = '';
+  const body = { name, description: ($('#agent-edit-desc').value || '').trim(), system_prompt: prompt, assigned_skills: skills };
+  try {
+    if (_agentEditing) {
+      await API.put('/api/agents/' + encodeURIComponent(_agentEditing), body);
+    } else {
+      await API.post('/api/agents', body);
+    }
+    closeModal('modal-agent-edit');
+    // 从哪个入口进来就刷新哪个列表；没打开的一边界空闲着，下次打开时自然会加载。
+    if (_agentEditFromSettings) {
+      await loadSkills();
+      if (typeof hubRestoreSkills === 'function') hubRestoreSkills();
+      else openModal('modal-skills');   // 编辑时关过，保存后恢复
+    } else {
+      await loadSkillPanel();
+    }
+  } catch (e) {
+    msg.textContent = e.message || '保存失败';
+  }
+}
+
 // ===== 初始化 =====
 document.addEventListener('DOMContentLoaded', () => {
   const mask = $('#skill-panel-mask');
@@ -276,11 +357,27 @@ document.addEventListener('DOMContentLoaded', () => {
       renderSkillPanelList();
     });
   });
+  const newAgentBtn = $('#btn-agent-new');
+  if (newAgentBtn) newAgentBtn.addEventListener('click', () => openAgentEditor(null));
+  // 设置弹窗里的「新建智能体」：同样收起设置弹窗再开编辑窗（层级限制）
+  const newAgentModalBtn = $('#btn-agent-new-modal');
+  if (newAgentModalBtn) newAgentModalBtn.addEventListener('click', () => {
+    closeModal('modal-skills');
+    openAgentEditor(null, true);
+  });
+  const saveAgentBtn = $('#btn-agent-edit-save');
+  if (saveAgentBtn) saveAgentBtn.addEventListener('click', saveAgentEditor);
+  const cancelAgentBtn = $('#btn-agent-edit-cancel');
+  if (cancelAgentBtn) cancelAgentBtn.addEventListener('click', () => closeModal('modal-agent-edit'));
   const upBtn = $('#btn-skill-upload');
   // 弹窗 z-index 低于二级面板，先收面板再开弹窗，否则弹窗被盖住
   if (upBtn) upBtn.addEventListener('click', () => { closeSkillPanel(); resetSkillUploadModal(); openModal('modal-skill-upload'); });
   const mgBtn = $('#btn-skill-manage');
-  if (mgBtn) mgBtn.addEventListener('click', () => { closeSkillPanel(); loadSkills(); openModal('modal-skills'); });
+  if (mgBtn) mgBtn.addEventListener('click', () => {
+    closeSkillPanel();
+    if (typeof openSettingsHub === 'function') openSettingsHub('skills');
+    else { loadSkills(); openModal('modal-skills'); }
+  });
 
   // Esc：弹窗开着时优先关弹窗（由弹窗自身逻辑处理），否则关面板
   document.addEventListener('keydown', (e) => {

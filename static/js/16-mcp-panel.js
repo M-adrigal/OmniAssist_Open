@@ -18,6 +18,8 @@
 
 let mcpServers = [];        // 服务端返回的那份（界面一切以它为准）
 let mcpEditingId = null;    // 正在填凭据的那一行（一次只填一个）
+let mcpEditField = null;    // 正在行内编辑的字段：'url' / 'command'，配 mcpEditingId
+let mcpSearchText = '';     // 顶部本地搜索框
 let mcpTab = 'form';        // form / paste
 let mcpToolsOpen = {};      // {serverId: true} 展开中的工具清单
 let mcpParsed = null;       // 最近一次解析结果（null = 没解析过）
@@ -116,12 +118,22 @@ function mcpRender() {
   const list = $('#mcp-list');
   if (!list) return;
 
+  // 顶部搜索：按名字 / 地址 / 命令过滤本地列表，不动服务端数据
+  const kw = mcpSearchText.trim().toLowerCase();
+  const shown = kw ? mcpServers.filter(s =>
+    (s.alias + ' ' + s.display_name + ' ' + (s.url || '') + ' ' + (s.command_line || '')).toLowerCase().includes(kw)
+  ) : mcpServers;
+
   if (!mcpServers.length) {
-    list.innerHTML = '<div class="mcp-empty">还没有服务</div>';
+    list.innerHTML = '<div class="mcp-empty">还没有服务，用下面的表单或 MCP Hub 添加一个</div>';
+    return;
+  }
+  if (!shown.length) {
+    list.innerHTML = '<div class="mcp-empty">没有匹配的服务</div>';
     return;
   }
 
-  list.innerHTML = mcpServers.map(s => {
+  list.innerHTML = shown.map(s => {
     const st = mcpRowState(s);
     const risk = MCP_RISK_TEXT[s.risk_level] || s.risk_level;
     const toolsLabel = s.tool_count
@@ -132,9 +144,9 @@ function mcpRender() {
     const meta = `${st.text} · ${toolsLabel} · ${risk} · ${mcpCredText(s)}`;
 
     const editing = mcpEditingId === s.id;
-    const credRow = editing ? `
+    const credRow = editing && !mcpEditField ? `
       <div class="mcp-cred-edit">
-        <input type="password" id="mcp-cred-${s.id}" maxlength="500" placeholder="粘贴密钥" autocomplete="off">
+        <input type="password" id="mcp-cred-${s.id}" maxlength="500" placeholder="粘贴密钥，或写 {secret:名字}" autocomplete="off">
         <button type="button" class="btn-sm btn-primary" data-mcp="save-cred" data-id="${s.id}">保存</button>
         <button type="button" class="btn-sm" data-mcp="cancel-cred" data-id="${s.id}">取消</button>
       </div>` : '';
@@ -143,6 +155,16 @@ function mcpRender() {
     const where = s.transport === 'stdio'
       ? (s.command_line || s.command || '（还没填命令）')
       : s.url;
+
+    // 行内编辑地址 / 命令：替掉浏览器 prompt（弹窗里弹窗，且看不到原值上下文）
+    const editField = editing && mcpEditField ? mcpEditField : null;
+    const editRow = editField ? `
+      <div class="mcp-inline-edit">
+        <input type="text" id="mcp-edit-${s.id}" maxlength="2000" value="${escapeAttr(where)}"
+               placeholder="${editField === 'url' ? 'https://...' : 'npx -y ...'}" autocomplete="off">
+        <button type="button" class="btn-sm btn-primary" data-mcp="save-field" data-id="${s.id}">保存</button>
+        <button type="button" class="btn-sm" data-mcp="cancel-cred" data-id="${s.id}">取消</button>
+      </div>` : '';
 
     const toolsOpen = mcpToolsOpen[s.id] && s.tool_count;
     const toolsBlock = toolsOpen ? `
@@ -156,18 +178,20 @@ function mcpRender() {
 
     return `
       <div class="mcp-row ${s.active ? '' : 'is-off'}" data-id="${s.id}">
+        <div class="mcp-row-icon" aria-hidden="true">${escapeHtml((s.display_name || s.alias || 'M').slice(0, 1).toUpperCase())}</div>
         <div class="mcp-row-main">
           <div class="mcp-row-title">
             <span class="mcp-dot ${st.cls}" aria-hidden="true"></span>
             <span class="mcp-alias">${escapeHtml(s.alias)}</span>
             ${s.is_builtin ? '<span class="mcp-tag">内置</span>' : ''}
-            <span class="mcp-meta">${meta}</span>
+            ${editField ? '' : `<span class="mcp-meta">${meta}</span>`}
           </div>
-          <div class="mcp-row-url" title="${escapeAttr(where)}">${escapeHtml(where)}</div>
+          ${editField ? '' : `<div class="mcp-row-url" title="${escapeAttr(where)}">${escapeHtml(where)}</div>`}
           ${mcpDiagBlock(s)}
           ${s.last_error && !mcpDiag[s.id]
             ? `<div class="mcp-row-err">${escapeHtml(s.last_error)}</div>` : ''}
           ${toolsBlock}
+          ${editRow}
           ${credRow}
         </div>
         <div class="mcp-row-ops">
@@ -175,6 +199,9 @@ function mcpRender() {
                   data-enabled="${s.mine_enabled ? '1' : '0'}" aria-pressed="${s.mine_enabled ? 'true' : 'false'}"
                   title="${s.mine_enabled ? '关闭' : '开启'}"><span></span></button>
           <button type="button" class="btn-sm mcp-op" data-mcp="test" data-id="${s.id}">测试</button>
+          ${s.can_edit_url ?
+            `<button type="button" class="btn-sm mcp-op" data-mcp="edit-field" data-id="${s.id}"
+                     data-field="${s.transport === 'stdio' ? 'command' : 'url'}">改${s.transport === 'stdio' ? '命令' : '地址'}</button>` : ''}
           ${s.auth_type === 'none' ? '' :
             `<button type="button" class="btn-sm mcp-op" data-mcp="cred" data-id="${s.id}">密钥</button>`}
           ${s.can_delete ?
@@ -235,38 +262,40 @@ async function mcpTest(id) {
   }
 }
 
-/** 就地改地址。填错地址是最常见的一种，让他去删了重加要多三步。 */
-async function mcpFixUrl(id) {
-  const s = mcpServers.filter(x => x.id === id)[0];
-  if (!s) return;
-  const next = prompt('新的地址', s.url);
-  if (next === null) return;
-  const url = next.trim();
-  if (!url || url === s.url) return;
-  try {
-    const res = await mcpPatch(`/api/mcp/servers/${id}`, { url });
-    if (res && res.diagnosis) mcpDiag[id] = res.diagnosis;
-    await mcpLoad();
-  } catch (e) {
-    showToast('改地址失败：' + (e.message || e), 'error');
-  }
+/** 进入行内编辑态。地址 / 命令共用一套：点「改地址/改命令」或诊断里的动作按钮，
+ *  都在这一行的输入框里就地改，不再弹浏览器 prompt（弹窗里再弹窗，且看不到上下文）。 */
+function mcpStartEdit(id, field) {
+  mcpEditingId = id;
+  mcpEditField = field;
+  mcpRender();
+  const inp = document.getElementById('mcp-edit-' + id);
+  if (inp) { inp.focus(); inp.select(); }
 }
 
-/** 就地改命令。与改地址同理：本地命令型填错一个字符就起不来，让他删了重加要多三步。 */
-async function mcpFixCommand(id) {
+// 诊断按钮「检查地址 / 检查命令」也走行内编辑
+function mcpFixUrl(id) { mcpStartEdit(id, 'url'); }
+function mcpFixCommand(id) { mcpStartEdit(id, 'command'); }
+
+/** 保存行内编辑。url 走 url 字段，command 走 command_line（服务端按 shell 规则拆）。 */
+async function mcpSaveField(id) {
   const s = mcpServers.filter(x => x.id === id)[0];
-  if (!s) return;
-  const current = s.command_line || s.command || '';
-  const next = prompt('新的命令', current);
-  if (next === null) return;
-  const line = next.trim();
-  if (!line || line === current) return;
+  const inp = document.getElementById('mcp-edit-' + id);
+  if (!s || !inp) return;
+  const field = mcpEditField || 'url';
+  const next = inp.value.trim();
+  const current = field === 'url' ? (s.url || '') : (s.command_line || s.command || '');
+  if (!next) { showToast('内容不能为空', 'error'); return; }
+  if (next === current) { mcpEditingId = null; mcpEditField = null; mcpRender(); return; }
+  const body = field === 'url' ? { url: next } : { command_line: next };
   try {
-    const res = await mcpPatch(`/api/mcp/servers/${id}`, { command_line: line });
+    const res = await mcpPatch(`/api/mcp/servers/${id}`, body);
+    mcpEditingId = null;
+    mcpEditField = null;
     if (res && res.diagnosis) mcpDiag[id] = res.diagnosis;
+    showToast(field === 'url' ? '地址已更新' : '命令已更新', 'success');
     await mcpLoad();
   } catch (e) {
-    showToast('改命令失败：' + (e.message || e), 'error');
+    showToast('保存失败：' + (e.message || e), 'error');
   }
 }
 
@@ -565,14 +594,21 @@ function mcpBind() {
       if (act === 'toggle') mcpToggle(id);
       if (act === 'test') mcpTest(id);
       if (act === 'tools') { mcpToolsOpen[id] = !mcpToolsOpen[id]; mcpRender(); }
-      if (act === 'cred') { mcpEditingId = (mcpEditingId === id ? null : id); mcpRender(); }
-      if (act === 'cancel-cred') { mcpEditingId = null; mcpRender(); }
+      if (act === 'cred') {
+        mcpEditField = null;
+        mcpEditingId = (mcpEditingId === id ? null : id);
+        mcpRender();
+      }
+      if (act === 'edit-field') mcpStartEdit(id, el.dataset.field);
+      if (act === 'save-field') mcpSaveField(id);
+      if (act === 'cancel-cred') { mcpEditingId = null; mcpEditField = null; mcpRender(); }
       if (act === 'save-cred') mcpSaveCred(id);
       if (act === 'diag-act') {
         // 下一步动作是服务端定的：前端只管照做
         const step = el.dataset.act;
         if (step === 'fill_token') {
           mcpEditingId = id;
+          mcpEditField = null;
           mcpRender();
           const inp = document.getElementById('mcp-cred-' + id);
           if (inp) inp.focus();
@@ -596,10 +632,18 @@ function mcpBind() {
     list.addEventListener('keydown', (ev) => {
       if (ev.key !== 'Enter') return;
       const target = evTarget(ev);
-      const input = target && target.closest('input[id^="mcp-cred-"]');
-      if (!input) return;
-      ev.preventDefault();
-      mcpSaveCred(Number(input.id.replace('mcp-cred-', '')));
+      if (!target) return;
+      const cred = target.closest('input[id^="mcp-cred-"]');
+      if (cred) {
+        ev.preventDefault();
+        mcpSaveCred(Number(cred.id.replace('mcp-cred-', '')));
+        return;
+      }
+      const edit = target.closest('input[id^="mcp-edit-"]');
+      if (edit) {
+        ev.preventDefault();
+        mcpSaveField(Number(edit.id.replace('mcp-edit-', '')));
+      }
     });
   }
 
@@ -675,9 +719,296 @@ function mcpBind() {
       }
     });
   }
+
+  // ===== 顶部工具条 =====
+  const search = $('#mcp-search');
+  if (search) search.addEventListener('input', () => {
+    mcpSearchText = search.value || '';
+    mcpRender();
+  });
+
+  const hubOpen = $('#mcp-hub-open');
+  if (hubOpen) hubOpen.addEventListener('click', mcpHubOpen);
+  const hubQ = $('#mcp-hub-q');
+  if (hubQ) {
+    let t = null;
+    hubQ.addEventListener('input', () => {
+      clearTimeout(t);
+      t = setTimeout(mcpHubSearch, 300);
+    });
+    hubQ.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); mcpHubSearch(); }
+    });
+  }
+  const hubCat = $('#mcp-hub-cat');
+  if (hubCat) hubCat.addEventListener('change', mcpHubSearch);
+  const hubBack = $('#mcp-hub-back');
+  if (hubBack) hubBack.addEventListener('click', () => mcpHubShowList(true));
+  const hubCopy = $('#mcp-hub-copy');
+  if (hubCopy) hubCopy.addEventListener('click', mcpHubCopyReadme);
+  const hubList = $('#mcp-hub-list');
+  if (hubList) hubList.addEventListener('click', (ev) => {
+    const el = evTarget(ev) && evTarget(ev).closest('[data-hub-item]');
+    if (el) mcpHubDetail(Number(el.dataset.hubItem));
+  });
+  // 图标代理也可能失败（外链已删/网络不通）：退回首字母，不留破图
+  if (hubList) hubList.addEventListener('error', (ev) => {
+    const img = evTarget(ev);
+    if (img && img.tagName === 'IMG' && img.hasAttribute('data-fallback')) {
+      img.replaceWith(document.createTextNode(img.dataset.fallback || '?'));
+    }
+  }, true);
+
+  // ===== 个人密钥 =====
+  const secOpen = $('#mcp-secret-open');
+  if (secOpen) secOpen.addEventListener('click', mcpSecretOpen);
+  const secSave = $('#mcp-secret-save');
+  if (secSave) secSave.addEventListener('click', mcpSecretSave);
+  const secValue = $('#mcp-secret-value');
+  if (secValue) secValue.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') { ev.preventDefault(); mcpSecretSave(); }
+  });
+  const secList = $('#mcp-secret-list');
+  if (secList) secList.addEventListener('click', (ev) => {
+    const target = evTarget(ev);
+    const del = target && target.closest('[data-secret-del]');
+    if (del) { mcpSecretDelete(del.dataset.secretDel); return; }
+    const edit = target && target.closest('[data-secret-edit]');
+    if (edit) mcpSecretEdit(edit.dataset.secretEdit);
+  });
+
+  // ===== YAML 导入 / 导出 =====
+  const yamlOpen = $('#mcp-yaml-open');
+  if (yamlOpen) yamlOpen.addEventListener('click', () => { openModal('modal-mcp-yaml'); });
+  const yamlExport = $('#mcp-yaml-export');
+  if (yamlExport) yamlExport.addEventListener('click', mcpYamlExport);
+  const yamlImport = $('#mcp-yaml-import');
+  if (yamlImport) yamlImport.addEventListener('click', mcpYamlImport);
 }
 
 document.addEventListener('DOMContentLoaded', mcpBind);
+
+/* ===== MCP 广场 / 个人密钥 / YAML ===== */
+
+let mcpHubItems = [];
+let mcpHubLoaded = false;
+
+function mcpHubOpen() {
+  openModal('modal-mcp-hub');
+  mcpHubShowList(true);
+  if (!mcpHubLoaded) mcpHubLoadCats();
+}
+
+async function mcpHubLoadCats() {
+  try {
+    const r = await API.get('/api/mcp/hub/categories');
+    const sel = $('#mcp-hub-cat');
+    if (sel && r.ok) {
+      (r.items || []).forEach(c => {
+        const o = document.createElement('option');
+        o.value = c.name; o.textContent = c.name + ' (' + c.count + ')';
+        sel.appendChild(o);
+      });
+    }
+    mcpHubLoaded = true;
+    mcpHubSearch();
+  } catch (e) {
+    const box = $('#mcp-hub-list');
+    if (box) box.innerHTML = `<div class="mcp-empty">读取分类失败：${escapeHtml(e.message || String(e))}</div>`;
+  }
+}
+
+async function mcpHubSearch() {
+  const box = $('#mcp-hub-list');
+  if (!box) return;
+  const q = ($('#mcp-hub-q') || {}).value || '';
+  const cat = ($('#mcp-hub-cat') || {}).value || '';
+  box.innerHTML = '<div class="mcp-empty">搜索中…</div>';
+  try {
+    const r = await API.get(`/api/mcp/hub/search?q=${encodeURIComponent(q)}&category=${encodeURIComponent(cat)}`);
+    const count = $('#mcp-hub-count');
+    if (count) count.textContent = r.ok ? `共 ${r.total} 个` : '';
+    if (!r.ok) { box.innerHTML = `<div class="mcp-empty">搜不到：${escapeHtml(r.error || '')}</div>`; return; }
+    mcpHubItems = r.items || [];
+    if (!mcpHubItems.length) { box.innerHTML = '<div class="mcp-empty">没有匹配的服务</div>'; return; }
+    box.innerHTML = mcpHubItems.map(it => `
+      <button type="button" class="mcp-hub-item" data-hub-item="${it.id}">
+        <span class="mcp-hub-icon">${it.icon
+          ? `<img src="/api/mcp/hub/icon/${it.id}" alt="" data-fallback="${escapeAttr(it.title.slice(0, 1))}">`
+          : escapeHtml(it.title.slice(0, 1))}</span>
+        <span class="mcp-hub-item-text">
+          <span class="mcp-hub-item-title">${escapeHtml(it.title)}</span>
+          <span class="mcp-hub-item-sum">${escapeHtml(it.summary)}</span>
+          <span class="mcp-hub-item-cat">${(it.categories || []).map(escapeHtml).join(' · ')}</span>
+        </span>
+      </button>`).join('');
+  } catch (e) {
+    box.innerHTML = `<div class="mcp-empty">搜索失败：${escapeHtml(e.message || String(e))}</div>`;
+  }
+}
+
+function mcpHubShowList(showList) {
+  const list = $('#mcp-hub-list');
+  const bar = document.querySelector('.mcp-hub-bar');
+  const detail = $('#mcp-hub-detail');
+  if (list) list.classList.toggle('hidden', !showList);
+  if (bar) bar.classList.toggle('hidden', !showList);
+  if (detail) detail.classList.toggle('hidden', showList);
+}
+
+async function mcpHubDetail(id) {
+  const box = $('#mcp-hub-detail');
+  if (!box) return;
+  mcpHubShowList(false);
+  const title = $('#mcp-hub-detail-title');
+  if (title) title.textContent = '读取中…';
+  const readme = $('#mcp-hub-readme');
+  if (readme) readme.textContent = '';
+  try {
+    const r = await API.get(`/api/mcp/hub/detail/${id}`);
+    if (!r.ok) {
+      if (title) title.textContent = '读取失败';
+      if (readme) readme.textContent = r.error || '';
+      return;
+    }
+    if (title) title.textContent = r.title || r.name;
+    if (readme) readme.textContent = r.readme || '（这个服务没有 README）';
+    const link = /** @type {HTMLAnchorElement|null} */ ($('#mcp-hub-detail-link'));
+    if (link) link.href = `https://cloud.tencent.com/developer/mcp/server/${id}`;
+    box.dataset.readme = r.readme || '';
+  } catch (e) {
+    if (title) title.textContent = '读取失败';
+    if (readme) readme.textContent = e.message || String(e);
+  }
+}
+
+async function mcpHubCopyReadme() {
+  const box = $('#mcp-hub-detail');
+  const text = (box && box.dataset.readme) || '';
+  if (!text) { showToast('还没有内容可复制', 'error'); return; }
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast('已复制，去「粘贴配置」导入', 'success');
+  } catch (e) {
+    showToast('复制失败，请手动选中', 'error');
+  }
+}
+
+async function mcpSecretOpen() {
+  // 个人密钥是独立设置项，不再作为 MCP 的子弹窗。
+  if (typeof openSettingsHub === 'function') {
+    openSettingsHub('secrets');
+    await mcpSecretLoad();
+    return;
+  }
+  openModal('modal-mcp-secret');
+  await mcpSecretLoad();
+}
+
+async function mcpSecretLoad() {
+  const box = $('#mcp-secret-list');
+  if (!box) return;
+  try {
+    const r = await API.get('/api/mcp/secrets');
+    const items = r.items || [];
+    if (!items.length) { box.innerHTML = '<div class="mcp-empty">还没有个人密钥</div>'; return; }
+    box.innerHTML = items.map(it => {
+      const name = it.key_name || '';
+      const pending = (it.status || 'filled') === 'pending' || !(r.secrets || {})[name];
+      const val = pending ? '待填写' : escapeHtml((r.secrets || {})[name] || '');
+      const note = [it.description, it.required_by ? '用于 ' + it.required_by : '']
+        .filter(Boolean).join(' · ');
+      return `
+      <div class="mcp-secret-row${pending ? ' is-pending' : ''}">
+        <span class="mcp-secret-name">${escapeHtml(name)}
+          ${pending ? '<span class="mcp-secret-pending">待填写</span>' : ''}</span>
+        <span class="mcp-secret-val">${val}</span>
+        ${note ? `<span class="mcp-secret-note-line">${escapeHtml(note)}</span>` : ''}
+        <span class="mcp-secret-actions">
+          <button type="button" class="btn-sm" data-secret-edit="${escapeAttr(name)}">${pending ? '填写' : '修改'}</button>
+          <button type="button" class="btn-sm mcp-op danger" data-secret-del="${escapeAttr(name)}">删除</button>
+        </span>
+      </div>`;
+    }).join('');
+  } catch (e) {
+    box.innerHTML = `<div class="mcp-empty">加载失败：${escapeHtml(e.message || String(e))}</div>`;
+  }
+}
+
+async function mcpSecretSave() {
+  const name = (($('#mcp-secret-name') || {}).value || '').trim();
+  const value = (($('#mcp-secret-value') || {}).value || '').trim();
+  if (!name) { showToast('请填写密钥名字', 'error'); return; }
+  try {
+    const r = await API.post('/api/mcp/secrets', { key_name: name, value });
+    if (r && r.unchanged) {
+      showToast('未填写新值，已保留原密钥', 'success');
+      return;
+    }
+    $('#mcp-secret-name').value = '';
+    $('#mcp-secret-value').value = '';
+    showToast(r && r.updated ? '已覆盖密钥' : '已保存', 'success');
+    await mcpSecretLoad();
+  } catch (e) {
+    showToast('保存失败：' + (e.message || e), 'error');
+  }
+}
+
+function mcpSecretEdit(name) {
+  const nameEl = $('#mcp-secret-name');
+  const valueEl = $('#mcp-secret-value');
+  if (!nameEl || !valueEl) return;
+  nameEl.value = name || '';
+  valueEl.value = '';
+  valueEl.focus();
+  showToast('已填入名字；输入新值保存即可覆盖，留空则保留原值', 'info');
+}
+
+async function mcpSecretDelete(name) {
+  const ok = typeof showConfirmDialog === 'function'
+    ? await showConfirmDialog('删除个人密钥', `删除密钥「${name}」？引用它的 MCP 服务会失效。`, '删除')
+    : false;
+  if (!ok) return;
+  try {
+    await API.del(`/api/mcp/secrets/${encodeURIComponent(name)}`);
+    await mcpSecretLoad();
+  } catch (e) {
+    showToast('删除失败：' + (e.message || e), 'error');
+  }
+}
+
+async function mcpYamlExport() {
+  const ta = $('#mcp-yaml-text');
+  const status = $('#mcp-yaml-status');
+  if (status) status.textContent = '导出中…';
+  try {
+    const r = await API.get('/api/mcp/export');
+    if (ta) ta.value = r.yaml || '';
+    if (status) status.textContent = `已导出 ${r.count} 条，含 ${(r.secrets_needed || []).length} 个待填密钥`;
+    if (ta) { ta.focus(); ta.select(); }
+  } catch (e) {
+    if (status) status.textContent = '导出失败：' + (e.message || e);
+  }
+}
+
+async function mcpYamlImport() {
+  const ta = $('#mcp-yaml-text');
+  const status = $('#mcp-yaml-status');
+  const text = (ta || {}).value || '';
+  if (!text.trim()) { showToast('先粘贴 YAML 内容', 'error'); return; }
+  if (status) status.textContent = '导入中…';
+  try {
+    const r = await API.post('/api/mcp/import-yaml', { text, enable: true });
+    if (!r.ok) { if (status) status.textContent = '导入失败：' + r.error; return; }
+    const skipped = (r.skipped || []).length;
+    const refs = (r.secrets_referenced || []).length;
+    if (status) status.textContent = `导入 ${r.imported.length} 条${skipped ? '，跳过 ' + skipped + ' 条' : ''}${refs ? '，有 ' + refs + ' 个密钥引用待填' : ''}`;
+    showToast('导入完成', 'success');
+    await mcpLoad();
+  } catch (e) {
+    if (status) status.textContent = '导入失败：' + (e.message || e);
+  }
+}
 
 /* ===== 配置清单 =====
  * 一份整段 JSON：读的时候从库里拼，存的时候跟库里对账（条目全量对齐、字段

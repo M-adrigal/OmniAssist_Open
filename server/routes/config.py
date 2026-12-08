@@ -20,7 +20,7 @@ def _mask_key(key: str) -> str:
 def get_config(request: Request):
     """当前生效的模型 + 个人偏好。
 
-    模型部分现在由「凭据 + 模型」两层结构解析（见 server/model_store.py），
+    模型部分现在由「凭据 + 模型」两层结构解析（见 server/stores/model.py），
     返回的 model_name / base_url / config_type 等旧字段保留，供旧界面过渡使用。
     """
     from server.database import resolve_model_config
@@ -92,26 +92,20 @@ def update_config(body: ModelConfigUpdate, request: Request):
 
 @router.get("/global", response_model=ModelConfigResponse)
 def get_global_config(request: Request):
-    from server.database import get_model_config
+    from server.database import get_model_config, resolve_model_config
     require_permission(request, "model_config_global", "read")
-    cfg = get_model_config(None)
-    if not cfg:
-        return ModelConfigResponse(
-            model_name="", base_url="", api_key_masked="(未设置)",
-            context_limit="", config_type="global",
-            thinking_mode="low", max_iterations=10,
-            temperature_mode="auto", temperature=0.7,
-        )
+    cfg = resolve_model_config(None)
+    prefs = get_model_config(None) or {}
     return ModelConfigResponse(
-        model_name=cfg.get("model_name", ""),
+        model_name=cfg.get("model_id") or cfg.get("model_name", ""),
         base_url=cfg.get("base_url", ""),
         api_key_masked=cfg.get("api_key_masked", "(未设置)"),
         context_limit=cfg.get("context_limit", ""),
         config_type="global",
-        thinking_mode=cfg.get("thinking_mode", "low"),
-        max_iterations=cfg.get("max_iterations", 10),
-        temperature_mode=cfg.get("temperature_mode", "auto"),
-        temperature=cfg.get("temperature", 0.7),
+        thinking_mode=prefs.get("thinking_mode", "low") or "low",
+        max_iterations=prefs.get("max_iterations", 10) or 10,
+        temperature_mode=prefs.get("temperature_mode", "auto") or "auto",
+        temperature=prefs.get("temperature", 0.7) if prefs.get("temperature") is not None else 0.7,
     )
 
 

@@ -395,7 +395,7 @@ async function saveConfig() {
   const maxIterEl = $('#cfg-max-iterations');
   if (maxIterEl) {
     const v = parseInt(maxIterEl.value.trim(), 10);
-    if (!isNaN(v) && v >= 1) body.max_iterations = v;
+    if (!isNaN(v) && v >= 1) body.max_iterations = Math.floor(v);
   }
   const tempModeEl = $('#cfg-temperature-mode');
   if (tempModeEl) {
@@ -706,7 +706,12 @@ async function saveMyProviderEdit() {
 }
 
 async function deleteMyProvider(id, name) {
-  if (!confirm(`删除供应商「${name}」？其下的自配模型会一并删除，使用中的会话将回落到默认模型。`)) return;
+  const ok = await showConfirmDialog(
+    '删除个人供应商',
+    `删除供应商「${name}」？其下的自配模型会一并删除，使用中的会话将回落到默认模型。`,
+    '删除'
+  );
+  if (!ok) return;
   try {
     await API.del(`/api/config/my-providers/${id}`);
     showToast('已删除', 'success');
@@ -818,7 +823,11 @@ function initModelConfigEvents() {
         if (action === 'test-model') {
           await testModelEntry(entry, btn);
         } else if (action === 'del-my-model') {
-          if (!confirm(`删除模型「${btn.dataset.name}」？使用它的会话会回落到默认模型。`)) return;
+          if (!(await showConfirmDialog(
+            '删除个人模型',
+            `删除模型「${btn.dataset.name}」？使用它的会话会回落到默认模型。`,
+            '删除'
+          ))) return;
           await API.del(`/api/config/my-models/${entry}`);
           showToast('已删除', 'success');
           await loadMyModels();
@@ -843,12 +852,20 @@ function initModelConfigEvents() {
         } else if (action === 'edit-entry') {
           openEntryEdit(btn);
         } else if (action === 'del-pool-entry') {
-          if (!confirm(`从模型池删除「${btn.dataset.name}」？`)) return;
+          if (!(await showConfirmDialog(
+            '从模型池删除',
+            `从模型池删除「${btn.dataset.name}」？删除后用户将不能再选择这个模型。`,
+            '删除'
+          ))) return;
           await API.del(`/api/config/pool/${entry}`);
           await loadPool();
           await loadSelectableModels();
         } else if (action === 'del-provider') {
-          if (!confirm(`删除供应商「${btn.dataset.name}」？其下所有模型会一并删除，使用中的会话将回落到其他模型。`)) return;
+          if (!(await showConfirmDialog(
+            '删除供应商',
+            `删除供应商「${btn.dataset.name}」？其下所有模型会一并删除，使用中的会话将回落到其他模型。`,
+            '删除'
+          ))) return;
           await API.del(`/api/config/providers/${id}`);
           await loadProviders();
           await loadPool();

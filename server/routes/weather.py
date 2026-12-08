@@ -13,7 +13,7 @@
   上游失败时依次降级：过期缓存 → 默认城市 → 静态兜底值。
 - **WEATHER_MOCK**：没有外网时强制返回指定天象，用于界面调试与自动化测试。
 
-返回字段是前端契约，改名前先看 scripts/test_weather_api.py。
+返回字段是前端契约，改名前先看 tests/test_weather_api.py。
 """
 
 from __future__ import annotations

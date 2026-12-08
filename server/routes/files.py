@@ -26,7 +26,10 @@ OUTPUT_ROOT = "document_output"
 # 渲染就是存储型 XSS（谁上传谁就能打管理员）。这些类型一律走 attachment 下载。
 _INLINE_MIME_ALLOWED = {
     "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp",
-    "application/pdf",
+    "image/x-icon", "image/vnd.microsoft.icon", "application/pdf",
+    "audio/mpeg", "audio/wav", "audio/x-wav", "audio/mp4", "audio/ogg",
+    "audio/flac", "audio/aac", "audio/x-m4a",
+    "video/mp4", "video/webm", "video/quicktime", "video/ogg",
 }
 
 
@@ -36,6 +39,29 @@ def _get_user_display_name(public_id: str) -> str:
     if user:
         return user["username"]
     return public_id
+
+
+def _is_artifact_path(full_path: str, project_root: str) -> bool:
+    """判断文件是否位于会话的 artifacts 产出目录（模型生成），而非用户上传目录。
+
+    路径形如 document_output/{uid}/sessions/{sid}/artifacts/<...>/<文件>。
+    只有这类文件才允许同源交互渲染 HTML —— 上传目录的 HTML 若以 text/html
+    同源打开就是存储型 XSS（上传者能用脚本借查看者的登录态调主站接口）。
+    """
+    # full_path 由调用方做了 realpath；这里项目根也要 realpath，否则路径含符号链接
+    # （macOS 的 /var → /private/var）时 relpath 会算出 ../../.. 导致误判
+    out_root = os.path.realpath(os.path.join(project_root, OUTPUT_ROOT))
+    rel = os.path.relpath(full_path, out_root)
+    parts = rel.split(os.sep)
+    # v1：sessions/{sid}/artifacts/...；v2：workspaces/{sid}/(apps|files|...)/...
+    if len(parts) >= 5 and parts[1] == "sessions" and parts[3] == "artifacts":
+        return True
+    # v2 工作区里的产出可以同源渲染；但 uploads/ 是用户上传，绝不能当产出
+    # （上传 HTML 同源打开就是存储型 XSS，和 v1 uploads 同一条边界）
+    # 相对 document_output 的路径带用户段：{uid}/workspaces/{sid}/...
+    if len(parts) >= 4 and parts[1] == "workspaces":
+        return parts[3] != "uploads"
+    return False
 
 
 def _check_file_access(full_path: str, project_root: str, user: dict) -> bool:
@@ -87,6 +113,8 @@ LIBRARY_CATEGORY_LABELS = {
     "csv_output": "CSV 文件",
     "image_output": "图片文件",
     "text_output": "文本文件",
+    "apps": "应用",
+    "files": "文件",
     "generated": "生成文件",
 }
 
@@ -110,9 +138,32 @@ def _recursive_list_library(user_id, project_root):
             full = os.path.join(dirpath, fn)
             rel = os.path.relpath(full, root)
             parts = rel.split(os.sep)
+            if fn == "workspace.json" or fn == "deps.json":
+                continue
+            if "vendor" in parts:
+                continue
+            session_id = None
+            workspace_id = None
+            # v2 工作区：workspaces/{workspace_id}/(apps|files|...)/
+            if len(parts) >= 3 and parts[0] == "workspaces":
+                workspace_id = parts[1]
+                session_id = parts[1]
+                parts = parts[2:]
+            # v1 会话抽屉：sessions/{sid}/artifacts/xxx_output/..
+            # 上传目录：sessions/{sid}/uploads/..（不是 artifacts，不能一起切三层）
+            elif len(parts) >= 3 and parts[0] == "sessions":
+                session_id = parts[1]
+                workspace_id = session_id
+                if len(parts) >= 4 and parts[2] == "artifacts":
+                    parts = parts[3:]
+                else:
+                    parts = parts[2:]
             top_dir = parts[0] if len(parts) > 1 else "其他"
             # 来源：uploads/ 下为用户上传，其余（word_output 等）为平台生成
             source = "upload" if top_dir == "uploads" else "generated"
+            # 文件库只放平台产出；用户上传仍在会话气泡/附件接口里，不在这里重复列。
+            if source == "upload":
+                continue
             category = LIBRARY_CATEGORY_LABELS.get(top_dir, top_dir)
             ext = os.path.splitext(fn)[1].lower().lstrip(".")
             stat = os.stat(full)
@@ -126,6 +177,8 @@ def _recursive_list_library(user_id, project_root):
                 "owner": str(user_id),
                 "owner_name": _get_user_display_name(str(user_id)),
                 "mtime": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M"),
+                "session_id": session_id,
+                "workspace_id": workspace_id,
             }
             if os.path.splitext(fn)[1].lower() in _LIBRARY_TEXT_EXTS:
                 try:
@@ -215,7 +268,8 @@ def list_files(request: Request):
 
 
 @router.get("/library")
-def list_library(request: Request, search: str = Query("")):
+def list_library(request: Request, search: str = Query(""), session_id: str = Query(""),
+                 workspace_id: str = Query("")):
     """列出用户的统一文件库（合并生成文件与上传文件），支持模糊搜索。
 
     普通用户仅返回自己的文件；管理员返回所有用户的文件（全局监管），
@@ -239,6 +293,10 @@ def list_library(request: Request, search: str = Query("")):
                 files.extend(_recursive_list_library(d, project_root))
     else:
         files = _recursive_list_library(user["public_id"], project_root)
+    if workspace_id:
+        files = [f for f in files if f.get("workspace_id") == workspace_id]
+    elif session_id:
+        files = [f for f in files if f.get("session_id") == session_id]
     if search and search.strip():
         tokens = [t for t in search.strip().lower().split() if t]
         if tokens:
@@ -422,6 +480,119 @@ def _render_csv_table(full_path: str, max_rows: int = 200) -> dict:
                 "filename": os.path.basename(full_path)}
 
 
+@router.get("/artifact/{rel_path:path}")
+def artifact_file(rel_path: str, request: Request = None):
+    """同源提供会话产物文件，供模型生成的 HTML 页面内联渲染与相对路径加载资源。
+
+    与 /download 的区别：这里对产物目录下的 HTML/JS/CSS/SVG 也返回内联内容，
+    让页面里的脚本能运行、能访问主站接口；但边界收紧到 artifacts 产出目录 ——
+    上传的文件永远走 /download，不会被当脚本同源执行。
+    """
+    user = get_current_user(request) if request else None
+    project_root = get_project_root()
+    full_path = os.path.realpath(os.path.join(project_root, rel_path))
+
+    _root_real = os.path.realpath(project_root)
+    if full_path != _root_real and not full_path.startswith(_root_real + os.sep):
+        raise HTTPException(status_code=403, detail="禁止访问项目外的文件")
+    if request is not None and user is None:
+        raise HTTPException(status_code=401, detail="未登录")
+    if user and not _check_file_access(full_path, project_root, user):
+        raise HTTPException(status_code=403, detail="无权访问此文件")
+    if not _is_artifact_path(full_path, project_root):
+        raise HTTPException(status_code=403, detail="仅产物文件可内联渲染")
+    if not os.path.isfile(full_path):
+        raise HTTPException(status_code=404, detail="文件不存在")
+
+    media_type, _ = mimetypes.guess_type(full_path)
+    if media_type is None:
+        media_type = "application/octet-stream"
+    # 不指定 filename 参数就不会带 Content-Disposition: attachment，浏览器按 MIME 内联渲染
+    return FileResponse(full_path, media_type=media_type)
+
+
+def _extract_pptx_slides(full_path):
+    """用 python-pptx 提取每页文字，供预览坞渲染；不生成缩略图。"""
+    try:
+        from pptx import Presentation
+        prs = Presentation(full_path)
+        slides = []
+        for idx, slide in enumerate(prs.slides, 1):
+            title = ""
+            parts = []
+            for shape in slide.shapes:
+                text = ""
+                if getattr(shape, "has_text_frame", False):
+                    text = "\n".join(p.text for p in shape.text_frame.paragraphs if p.text)
+                elif getattr(shape, "has_table", False):
+                    rows = []
+                    for row in shape.table.rows:
+                        rows.append("\t".join(c.text for c in row.cells))
+                    text = "\n".join(rows)
+                if not text.strip():
+                    continue
+                if not title and getattr(shape, "is_placeholder", False):
+                    title = text.strip().split("\n")[0]
+                parts.append(text)
+            if not title:
+                title = f"第 {idx} 页"
+            slides.append({"title": title, "text": "\n".join(parts)[:8000]})
+        return {"type": "pptx_slides", "filename": os.path.basename(full_path),
+                "slides": slides[:80], "total": len(slides)}
+    except Exception as e:
+        return {"type": "unsupported", "filename": os.path.basename(full_path),
+                "hint": f"PPT 解析失败：{e}"}
+
+
+def _extract_xlsx_sheets(full_path):
+    """用 openpyxl 渲染每个 sheet 的前 40 行 × 20 列，供前端表格预览。"""
+    try:
+        from openpyxl import load_workbook
+        wb = load_workbook(full_path, read_only=True, data_only=True)
+        sheets = []
+        for ws in wb.worksheets[:8]:
+            rows = []
+            for row in ws.iter_rows(min_row=1, max_row=40, max_col=20, values_only=True):
+                rows.append(["" if v is None else str(v) for v in row])
+            sheets.append({"name": ws.title, "rows": rows,
+                           "total_rows": ws.max_row or 0, "total_cols": ws.max_column or 0})
+        wb.close()
+        return {"type": "xlsx_sheets", "filename": os.path.basename(full_path),
+                "sheets": sheets}
+    except Exception:
+        # 老格式/损坏文件退回共享字符串摘要
+        try:
+            with zipfile.ZipFile(full_path, 'r') as z:
+                ss_path = 'xl/sharedStrings.xml'
+                if ss_path in z.namelist():
+                    xml_content = z.read(ss_path).decode('utf-8', errors='ignore')
+                    import xml.etree.ElementTree as ET
+                    root = ET.fromstring(xml_content)
+                    ns = {'main': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
+                    strings = [si.text or '' for si in root.findall('.//main:t', ns)]
+                    preview = ' | '.join(strings[:100])
+                    return {"type": "xlsx_preview", "content": preview,
+                            "filename": os.path.basename(full_path)}
+        except Exception:
+            pass
+        return {"type": "unsupported", "filename": os.path.basename(full_path),
+                "hint": "Excel 解析失败，可下载后用 Excel/WPS 打开"}
+
+
+def _extract_zip_entries(full_path):
+    try:
+        with zipfile.ZipFile(full_path, 'r') as z:
+            entries = []
+            for info in z.infolist()[:200]:
+                entries.append({"name": info.filename, "size": info.file_size,
+                                "dir": info.is_dir()})
+            return {"type": "archive", "filename": os.path.basename(full_path),
+                    "entries": entries, "total": len(z.infolist())}
+    except Exception as e:
+        return {"type": "unsupported", "filename": os.path.basename(full_path),
+                "hint": f"压缩包解析失败：{e}"}
+
+
 @router.get("/preview")
 def preview_file(path: str = Query(...), request: Request = None):
     user = get_current_user(request) if request else None
@@ -455,6 +626,12 @@ def preview_file(path: str = Query(...), request: Request = None):
     if ext == '.csv':
         return _render_csv_table(full_path)
 
+    # 模型产出的 HTML：同源 iframe 交互渲染（脚本可跑、可访问主站接口）。
+    # 仅限 artifacts 产出目录；上传目录的 HTML 落入下方 text 分支只显示源码，
+    # 绝不以 text/html 同源打开，否则等于给上传者一个打管理员的存储型 XSS。
+    if ext in ('.html', '.htm') and _is_artifact_path(full_path, project_root):
+        return {"type": "html_interactive", "filename": basename, "path": path}
+
     if ext in text_extensions:
         try:
             with open(full_path, 'r', encoding='utf-8') as f:
@@ -465,41 +642,49 @@ def preview_file(path: str = Query(...), request: Request = None):
         except Exception:
             return {"type": "unsupported", "filename": basename, "hint": "无法读取文本内容"}
 
+    # SVG 可以携带脚本，不能让 /download?inline 直接以 image/svg+xml 同源打开；
+    # 预览按源码展示，需要图形时下载后自行打开。
+    if ext == '.svg':
+        try:
+            with open(full_path, 'r', encoding='utf-8', errors='replace') as f:
+                content = f.read(50000)
+            return {"type": "text", "content": content, "filename": basename}
+        except Exception:
+            return {"type": "unsupported", "filename": basename, "hint": "SVG 读取失败"}
+
     if ext in image_extensions:
         return {"type": "image", "path": path, "filename": basename}
 
-    # docx：提取纯文本（ZIP 内 XML 解析）
+    # docx / xlsx / pptx：前端用本地组件渲染；这里保留服务端文本/表格摘要，
+    # 组件加载失败或文件损坏时仍能看到内容，不会只剩一个下载按钮。
     if ext == '.docx':
         text = _extract_docx_text(full_path)
-        return {"type": "docx_text", "content": text, "filename": basename}
+        return {"type": "docx", "path": path, "filename": basename,
+                "fallback_text": text}
 
-    # xlsx：提取共享字符串作为预览
     if ext == '.xlsx':
-        try:
-            with zipfile.ZipFile(full_path, 'r') as z:
-                ss_path = 'xl/sharedStrings.xml'
-                if ss_path in z.namelist():
-                    xml_content = z.read(ss_path).decode('utf-8', errors='ignore')
-                    import xml.etree.ElementTree as ET
-                    root = ET.fromstring(xml_content)
-                    ns = {'main': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
-                    strings = [si.text or '' for si in root.findall('.//main:t', ns)]
-                    preview = ' | '.join(strings[:100])
-                    if len(strings) > 100:
-                        preview += ' ... (共 {} 个字符串)'.format(len(strings))
-                    return {"type": "xlsx_preview", "content": preview, "filename": basename}
-                else:
-                    return {"type": "unsupported", "filename": basename,
-                            "hint": "Excel 文件暂无在线预览，可下载后打开"}
-        except Exception:
-            return {"type": "unsupported", "filename": basename, "hint": "Excel 解析失败"}
+        fallback = _extract_xlsx_sheets(full_path)
+        return {"type": "xlsx", "path": path, "filename": basename,
+                "fallback_sheets": fallback.get("sheets") or [],
+                "fallback_hint": fallback.get("hint") or ""}
 
     if ext == '.pdf':
         return {"type": "pdf", "path": path, "filename": basename}
 
     if ext == '.pptx':
-        return {"type": "unsupported", "filename": basename,
-                "hint": "PPT 暂无在线预览，可下载后用 PowerPoint 或 WPS 打开"}
+        fallback = _extract_pptx_slides(full_path)
+        return {"type": "pptx", "path": path, "filename": basename,
+                "fallback_slides": fallback.get("slides") or [],
+                "fallback_hint": fallback.get("hint") or ""}
+
+    if ext in ('.zip',):
+        return _extract_zip_entries(full_path)
+
+    audio_ext = {'.mp3', '.wav', '.m4a', '.ogg', '.flac', '.aac'}
+    video_ext = {'.mp4', '.webm', '.mov', '.ogv'}
+    if ext in audio_ext or ext in video_ext:
+        return {"type": "media", "kind": "audio" if ext in audio_ext else "video",
+                "path": path, "filename": basename}
 
     return {"type": "unsupported", "filename": basename,
             "hint": "暂不支持 .{} 格式的在线预览，可下载后用对应软件打开".format(ext)}

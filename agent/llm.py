@@ -3,6 +3,7 @@ import ipaddress
 import json
 import threading
 import time
+import uuid
 from urllib.parse import urlparse
 
 from openai import OpenAI
@@ -62,19 +63,45 @@ def is_direct_endpoint(base_url: str) -> bool:
 _netlogged: set = set()
 
 
-def make_openai_client(api_key: str, base_url: str, **kwargs) -> OpenAI:
+# OpenCode Go 要求请求带 x-opencode-session，用于路由与 prompt cache；没有该头会 400
+# MissingSessionID。这里给测试/后台等没有会话 ID 的调用一个进程内稳定的兜底值。
+_OPENCODE_FALLBACK_SESSION = "omniassist-" + uuid.uuid4().hex
+
+
+def _is_opencode_go(base_url: str) -> bool:
+    try:
+        u = urlparse(base_url or "")
+    except Exception:
+        return False
+    return (u.hostname or "").lower() == "opencode.ai" and "/inference/go" in (u.path or "")
+
+
+def _opencode_session_id(session_id: str = "") -> str:
+    raw = str(session_id or "").strip()
+    return f"omniassist-{raw}" if raw else _OPENCODE_FALLBACK_SESSION
+
+
+def make_openai_client(api_key: str, base_url: str, label: str = "",
+                       session_id: str = "", **kwargs) -> OpenAI:
     """构造 OpenAI 客户端；国内与内网端点强制直连，其余沿用环境代理。
 
     kwargs 原样透传（timeout / max_retries 等），不影响出网策略判定。
     """
     target = base_url or None      # 空串交给 SDK 用默认地址，别传空字符串
+    if _is_opencode_go(base_url or ""):
+        headers = dict(kwargs.pop("default_headers", {}) or {})
+        # 不要用通用 SDK 名；OpenCode Go 要求客户端标识自己。
+        headers.setdefault("User-Agent", "OmniAssist/1.0")
+        headers["x-opencode-session"] = _opencode_session_id(session_id)
+        kwargs["default_headers"] = headers
     direct = is_direct_endpoint(base_url or "")
     # 每个(端点, 方式)只记一次：出网方式是最容易被环境变量悄悄改掉的东西，
     # 出问题时第一个该看的就是这一行。
     _key = (_host_of(base_url or ""), direct)
     if _key not in _netlogged:
         _netlogged.add(_key)
-        logger.info(f"模型出网: {_host_of(base_url or '') or 'OpenAI 官方'} → {'直连' if direct else '经环境代理'}")
+        _tag = f"[{label}]" if label else ""
+        logger.info(f"模型客户端出网{_tag}: {_host_of(base_url or '') or 'OpenAI 官方'} → {'直连' if direct else '经环境代理'}")
     if not direct:
         return OpenAI(api_key=api_key, base_url=target, **kwargs)
     import httpx
@@ -280,7 +307,8 @@ class LLMClient:
     # 由调用方按需赋值（通常每次请求新建一个 client，故不会跨请求串味）。
     usage_sink = None
 
-    def __init__(self, model=None, config=None, api_key=None, base_url=None):
+    def __init__(self, model=None, config=None, api_key=None, base_url=None, label="",
+                 session_id=""):
         """初始化 LLMClient
 
         所有配置仅从 config 文件读取，不使用环境变量。
@@ -310,12 +338,15 @@ class LLMClient:
         self._config = config
         self._api_key = _api_key
         self._base_url = _base_url
+        self._label = label
+        self._session_id = session_id or ""
 
         if model is not None:
             model_name = model
 
         if _api_key:
-            self.client = make_openai_client(_api_key, _base_url)
+            self.client = make_openai_client(
+                _api_key, _base_url, label=self._label, session_id=self._session_id)
         else:
             self.client = None
         self.model = model_name
@@ -338,7 +369,8 @@ class LLMClient:
                 model_name = cfg_model
 
         if _api_key:
-            self.client = make_openai_client(_api_key, _base_url)
+            self.client = make_openai_client(
+                _api_key, _base_url, label=self._label, session_id=self._session_id)
         else:
             self.client = None
         self.model = model_name
