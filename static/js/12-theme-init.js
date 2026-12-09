@@ -493,9 +493,13 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   $('#btn-send').addEventListener('click', () => {
-    if (state.isStreaming || (state.subscribingSessionId === state.currentSessionId)) {
+    // 必须先判 subscribingSessionId 非空：草稿态（新建对话还没落库时）
+    // currentSessionId 与 subscribingSessionId 都是 null，直接用
+    // `null === null` 会把「发送」误判成「停止生成」——点了没反应。
+    const _sub = state.subscribingSessionId;
+    if (state.isStreaming || (_sub && _sub === state.currentSessionId)) {
       stopGeneration();
-    } else if (state.subscribingSessionId) {
+    } else if (_sub) {
       showToast('后台任务正在执行中，请等待完成', 'info');
     } else {
       sendMessage();
@@ -886,7 +890,10 @@ document.addEventListener('DOMContentLoaded', () => {
   // 首帧按持久化的状态渲染：原来只存内存，刷新即回到「关」，
   // 于是「我明明开了」和「实际没开」会同时成立 —— 正是"搜索没生效"的来源之一。
   renderWebSearchBtn();
-  $('#btn-web-search').addEventListener('click', () => {
+  // 联网搜索开关已移到「设置 → 通用设置」；这里保留旧按钮的绑定只为兼容
+  // 老页面缓存，按钮不存在时直接跳过（不再往工具栏塞这个低频开关）。
+  const _wsBtn = $('#btn-web-search');
+  if (_wsBtn) _wsBtn.addEventListener('click', () => {
     const btn = $('#btn-web-search');
     if (isChipMenuOpenFor(btn)) { closeChipMenus(); return; }
     openChipMenu(btn, [

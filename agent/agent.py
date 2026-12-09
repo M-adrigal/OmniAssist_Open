@@ -21,6 +21,11 @@ here-doc 组成一条命令），不要把 ls/cat/grep 拆成一条一条调用�
 修改和验证。工作区内的生成/验证命令自动放行；删除、安装依赖、联网、提权、越界仍会弹确认。连续两次探测没有新信息时停下来
 汇报，不要靠不断换参数继续试。不要直接启动宿主机 Chrome（会弹钥匙串），浏览器交互用
 browser_* 工具，应用截图用 screenshot_app。
+
+环境信息（工作区路径、目录与文件数、技能目录、可用工具）已经在系统提示里列好：
+不要再执行 ls / pwd / find / sed / cat 去探查；要看文件内容用 list_workspace_files /
+read_text / read_uploaded_document，改技能用 list_skill_files / read_skill_file /
+write_skill_file。一个任务最多做两次环境确认，之后必须动手产出。
 """
 
 

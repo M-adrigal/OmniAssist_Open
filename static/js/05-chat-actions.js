@@ -312,6 +312,15 @@ async function _runChatTurn(message, attachments = []) {
     state.isStreaming = false;
     state.streamingSessionId = null;
     if (typeof previewDockSetStreaming === 'function') previewDockSetStreaming(false);
+    // 任务有产出就自动展开右侧预览坞，直接看到成品（2026-12-08）。
+    // 坞已经开着时不抢用户正在看的内容；只有关着才自动开。
+    try {
+      if (stream && stream.pendingPreview && state.currentSessionId === streamSessionId) {
+        const _pf = stream.pendingPreview;
+        stream.pendingPreview = null;
+        if (typeof previewDockAutoOpen === 'function') previewDockAutoOpen(_pf);
+      }
+    } catch (e) { /* 自动预览失败不影响收尾 */ }
     $('#btn-send').classList.remove('streaming');
     $('#btn-send').title = '\u53d1\u9001';
     abortController = null;

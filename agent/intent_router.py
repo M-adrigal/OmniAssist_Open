@@ -72,6 +72,20 @@ _BASE_TOOLS = {"calculate", "count_chinese", "convert_lunar", "get_datetime", "f
 _SAVE_TOOLS = {"save_word", "save_excel", "save_ppt", "save_pdf", "save_text"}
 _SEARCH_TOOLS = {"web_search"}
 _MCP_MANAGE_TOOLS = {"mcp_list", "mcp_probe", "mcp_add"}
+
+# 文档类任务（word/excel/ppt/pdf）只给真正用得上的工具。
+# 48 个工具全下发既占 prompt，也让模型在「读文件 / 探查 / 写文件」之间摇摆；
+# 2026-12-08 实测这类任务 25 次调用里一半是无关能力与终端探查。
+_DOC_SHAPES = {"word", "excel", "ppt", "pdf"}
+_DOC_TOOLS = (_SAVE_TOOLS | {
+    "read_text", "read_uploaded_document", "list_workspace_files",
+    "list_skill_files", "read_skill_file", "write_skill_file", "compare_docx",
+    "get_datetime", "calculate", "fetch_url", "web_search",
+    # 文档任务里也常伴随「做个技能处理这类文档」，技能维护工具不能被误砍
+    "create_user_skill", "update_user_skill", "delete_user_skill",
+    "list_user_skills", "restore_user_skill", "sync_skills_to_db",
+    "install_skill_template",
+})
 _SECRET_TOOLS = {"declare_secret", "list_user_secrets"}
 # 改动2：运营/诊断/维护类工具移出对话主路，只有用户明确提及时才注入。
 _REVIEW_TOOLS = {"review_recent_tasks", "analyze_and_suggest"}
@@ -278,6 +292,17 @@ def select_tools(message: str, verdict: dict | None, all_specs: list,
         if name in drop:
             continue
         result.append(spec)
+
+    # 文档类任务再做一次白名单收口：只留文档读写/保存/对照与基础查询。
+    # 用户技能工具（_is_personal_tool）与显式勾选始终保留，避免误伤。
+    shape = (verdict or {}).get("shape")
+    if kind == 2 and shape in _DOC_SHAPES:
+        narrowed = []
+        for spec in result:
+            name = spec.get("function", {}).get("name", "")
+            if name in _DOC_TOOLS or name in force or _is_personal_tool(name):
+                narrowed.append(spec)
+        result = narrowed
     return result
 
 

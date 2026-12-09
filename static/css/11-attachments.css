@@ -175,7 +175,8 @@
   height: 22px;
   font-size: var(--fs-xs);
   border-radius: 6px;
-  margin-right: 8px;
+  /* 与文件名的间距交给 .cloud-file-link 的 gap，避免两处相加 */
+  margin-right: 0;
 }
 
 /* 来源/类型徽标：去 emoji，只留色块 + 文字，避免不同系统渲染成彩色方块 */
@@ -203,3 +204,119 @@
   word-break: break-word;
 }
 
+
+/* ===== 文件库：分组抽屉 + 列表（2026-12-08） ===== */
+/* 覆盖 07 里 .modal-body 的 overflow-y:auto：文件库必须由内部两栏各自滚动，
+   body 一旦自己滚，左右两栏就会各按内容高度撑开、底边对不齐。 */
+.cloud-modal-lg .modal-body.cloud-body,
+.cloud-body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 0;
+}
+.cloud-layout {
+  display: flex;
+  gap: 14px;
+  flex: 1;
+  min-height: 0;
+}
+.cloud-tree {
+  flex: 0 0 208px;
+  width: 208px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--surface-sunken);
+}
+.cloud-tree-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.cloud-tree-item:hover { background: var(--surface-dialog); }
+.cloud-tree-item.active {
+  background: var(--surface-dialog);
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+}
+.cloud-tree-label {
+  font-size: var(--fs-base);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cloud-tree-sub { font-size: var(--fs-sm); color: var(--text-muted); }
+.cloud-tree-item.is-junk .cloud-tree-label { color: var(--text-secondary); }
+.cloud-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.cloud-main .cloud-table-wrap { flex: 1; min-height: 0; overflow: auto; }
+
+/* 表格固定布局：分组名很长时不再把表格撑出横向滚动条，
+   操作列的 4 个按钮也能完整露出来。 */
+.cloud-main .cloud-table { table-layout: fixed; }
+.cloud-main .cloud-table th:nth-child(1),
+.cloud-main .cloud-table td:nth-child(1) { width: 34px; }
+.cloud-main .cloud-table th:nth-child(3),
+.cloud-main .cloud-table td:nth-child(3) { width: 210px; }
+.cloud-main .cloud-table th:nth-child(4),
+.cloud-main .cloud-table td:nth-child(4) { width: 86px; }
+.cloud-main .cloud-table th:nth-child(5),
+.cloud-main .cloud-table td:nth-child(5) { width: 90px; }
+.cloud-main .cloud-table th:nth-child(6),
+.cloud-main .cloud-table td:nth-child(6) { width: 150px; }
+.cloud-main .cloud-table th:nth-child(7),
+.cloud-main .cloud-table td:nth-child(7) { width: 150px; }
+.cloud-main .cloud-table td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cloud-main .cloud-table td.cloud-ops { overflow: visible; }
+.cloud-main .cloud-table .of-name,
+.cloud-main .cloud-table .cloud-file-link { display: inline-flex; align-items: center; gap: 6px;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+.cloud-check-col { width: 34px; text-align: center; padding-left: 10px; padding-right: 2px; }
+.cloud-check-col input { cursor: pointer; }
+/* 勾选列与文件名贴紧：中间只留 8px，避免表格被拉宽后两者看起来分家 */
+.cloud-main .cloud-table th:nth-child(2),
+.cloud-main .cloud-table td:nth-child(2) { padding-left: 8px; }
+.cloud-bulk {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: -4px 0 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface-sunken);
+  font-size: var(--fs-sm);
+}
+.cloud-bulk.hidden { display: none; }
+.cloud-group-cell {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+.badge-junk {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: var(--fs-xs);
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+}
+.dark .badge-junk { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+.cloud-row-junk td { opacity: 0.86; }

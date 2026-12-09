@@ -232,6 +232,11 @@ def init_db() -> str:
         conn.execute("ALTER TABLE sessions ADD COLUMN permission_mode TEXT DEFAULT 'workspace'")
     except sqlite3.OperationalError:
         pass
+    # Agent 预设：空 = 跟随用户默认（user_preferences.agent_preset）。
+    try:
+        conn.execute("ALTER TABLE sessions ADD COLUMN agent_preset TEXT DEFAULT ''")
+    except sqlite3.OperationalError:
+        pass
     try:
         conn.execute("ALTER TABLE sessions ADD COLUMN workspace_id TEXT DEFAULT ''")
     except sqlite3.OperationalError:
@@ -897,6 +902,62 @@ def create_session(session_id: str, user_id: int, title: str = "新对话",
     )
     conn.commit()
     return get_session(session_id)
+
+
+def init_user_preferences_table(conn=None):
+    """用户偏好表（Agent 预设默认值等）。幂等建表。"""
+    conn = conn or _get_connection()
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS user_preferences (
+            user_id INTEGER PRIMARY KEY,
+            agent_preset TEXT DEFAULT 'standard',
+            updated_at TEXT
+        )
+        """
+    )
+    conn.commit()
+
+
+def get_user_agent_preset(user_id: int) -> str:
+    init_user_preferences_table()
+    conn = _get_connection()
+    row = conn.execute(
+        "SELECT agent_preset FROM user_preferences WHERE user_id = ?", (int(user_id),)
+    ).fetchone()
+    return (row["agent_preset"] if row and row["agent_preset"] else "standard")
+
+
+def set_user_agent_preset(user_id: int, preset: str) -> bool:
+    from datetime import datetime
+    init_user_preferences_table()
+    conn = _get_connection()
+    conn.execute(
+        "INSERT INTO user_preferences (user_id, agent_preset, updated_at) VALUES (?, ?, ?) "
+        "ON CONFLICT(user_id) DO UPDATE SET agent_preset = excluded.agent_preset, "
+        "updated_at = excluded.updated_at",
+        (int(user_id), str(preset), datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+    )
+    conn.commit()
+    return True
+
+
+def get_session_agent_preset(session_id: str) -> str:
+    conn = _get_connection()
+    row = conn.execute(
+        "SELECT agent_preset FROM sessions WHERE id = ?", (str(session_id),)
+    ).fetchone()
+    return (row["agent_preset"] if row and row["agent_preset"] else "")
+
+
+def set_session_agent_preset(session_id: str, preset: str) -> bool:
+    conn = _get_connection()
+    conn.execute(
+        "UPDATE sessions SET agent_preset = ? WHERE id = ?",
+        (str(preset or ""), str(session_id)),
+    )
+    conn.commit()
+    return True
 
 
 def get_session_permission_mode(session_id: str) -> str:

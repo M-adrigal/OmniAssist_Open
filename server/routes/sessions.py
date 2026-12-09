@@ -5,6 +5,7 @@ import time
 from fastapi import APIRouter, HTTPException, Request, Query, Response
 from server.models import SessionCreate, SessionRename
 from server.routes.auth import get_current_user
+from server.agent_presets import get_preset, resolve_preset
 from server.database import (
     create_session as db_create_session,
     get_session as db_get_session,
@@ -15,6 +16,7 @@ from server.database import (
     set_session_pinned as db_set_session_pinned,
     set_session_archived as db_set_session_archived,
     set_session_order as db_set_session_order,
+    set_session_agent_preset,
     count_workspace_sessions as db_count_workspace_sessions,
     delete_workspace as db_delete_workspace,
 )
@@ -233,6 +235,21 @@ def pin_session(session_id: str, body: dict, request: Request):
     if not db_set_session_pinned(session_id, user["db_id"], pinned):
         raise HTTPException(status_code=404, detail="会话不存在")
     return {"id": session_id, "pinned": pinned}
+
+
+@router.put("/{session_id}/preset", response_model=dict)
+def set_session_preset(session_id: str, body: dict, request: Request):
+    """设置当前会话的 Agent 预设；传空字符串表示跟随用户默认。"""
+    user = get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="未登录")
+    _load_owned_session(session_id, user)
+    pid = str((body or {}).get("preset") or "").strip()
+    if pid and not get_preset(pid):
+        raise HTTPException(status_code=400, detail="未知预设")
+    set_session_agent_preset(session_id, pid)
+    effective = resolve_preset(user["db_id"], session_id)
+    return {"id": session_id, "preset": pid, "effective": effective["id"]}
 
 
 @router.put("/order", response_model=dict)

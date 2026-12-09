@@ -31,6 +31,8 @@
 <link rel="stylesheet" href="/static/css/23-settings-hub.css">
 <link rel="stylesheet" href="/static/css/24-preview-dock.css">
 <link rel="stylesheet" href="/static/css/25-general-settings.css">
+<link rel="stylesheet" href="/static/css/26-agent-presets.css">
+<link rel="stylesheet" href="/static/css/27-ui-polish.css">
 <link rel="stylesheet" href="/static/vendor/xterm/xterm.css">
 </head>
 <body>
@@ -249,11 +251,6 @@
         <button id="btn-attach" class="btn-attach" title="上传文件">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
         </button>
-        <button id="btn-web-search" class="btn-web-search" data-mode="off" title="联网搜索·关" aria-haspopup="menu" aria-expanded="false">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-          <span>联网搜索·关</span>
-          <span class="chip-caret" aria-hidden="true"></span>
-        </button>
         <button id="btn-perm" class="btn-perm" data-mode="workspace" title="选择本会话的访问范围" aria-haspopup="menu" aria-expanded="false">
           <svg class="perm-icon perm-icon-read" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l8 4v6c0 5-3.5 8-8 10-4.5-2-8-5-8-10V6z"/><path d="M9 12l2 2 4-4"/></svg>
           <svg class="perm-icon perm-icon-workspace" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l8 4v6c0 5-3.5 8-8 10-4.5-2-8-5-8-10V6z"/><path d="M9 10h6M9 13h6M9 16h4"/></svg>
@@ -263,6 +260,26 @@
         </button>
         <!-- 选中的智能体跟模式按钮同一排，紧跟「请求批准」；每个 chip 自带 × 可关闭。 -->
         <div id="agent-chips" class="agent-chips hidden"></div>
+        <button id="btn-preset" class="btn-preset" data-preset="standard" type="button" title="本会话的 Agent 预设" aria-haspopup="menu" aria-expanded="false">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span id="preset-label">标准模式</span>
+          <span class="chip-caret" aria-hidden="true"></span>
+        </button>
+        <div id="preset-menu" class="preset-menu hidden">
+          <button type="button" class="preset-menu-item active" data-preset-choice="standard">
+            <span class="preset-menu-name">标准模式</span>
+            <span class="preset-menu-desc">直接使用工具，日常任务</span>
+          </button>
+          <button type="button" class="preset-menu-item" data-preset-choice="ptc">
+            <span class="preset-menu-name">PTC 模式</span>
+            <span class="preset-menu-desc">写程序批量调用工具</span>
+          </button>
+          <button type="button" class="preset-menu-item" data-preset-choice="">
+            <span class="preset-menu-name">跟随默认</span>
+            <span class="preset-menu-desc">使用设置里的新任务默认</span>
+          </button>
+          <button type="button" class="preset-menu-detail" data-preset-detail-link="1">查看模式说明 / 如何使用 ›</button>
+        </div>
         <button id="btn-model" class="btn-model" title="切换本会话使用的模型">
           <span id="model-label">模型</span>
           <span id="model-effort" class="model-effort" data-mode="low">Low</span>
@@ -908,34 +925,45 @@
       <h3>我的文件库</h3>
       <button class="btn-icon modal-close">&times;</button>
     </div>
-    <div class="modal-body">
-      <div class="cloud-toolbar">
-        <input type="text" id="cloud-search" class="cloud-search-input" placeholder="搜索文件名...">
-        <select id="cloud-type-filter" class="cloud-filter-select" title="按文档类型筛选">
-          <option value="">全部类型</option>
-        </select>
-        <select id="cloud-source-filter" class="cloud-filter-select" title="按来源方式筛选">
-          <option value="">全部来源</option>
-          <option value="generated">平台生成</option>
-        </select>
-      </div>
-      <div class="cloud-table-wrap">
-        <table class="cloud-table">
-          <thead>
-            <tr>
-              <th>文件名</th>
-              <th>所有者</th>
-              <th>来源</th>
-              <th>类型</th>
-              <th>大小</th>
-              <th>时间</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody id="cloud-table-body">
-            <tr><td colspan="7" class="loading-text">加载中...</td></tr>
-          </tbody>
-        </table>
+    <div class="modal-body cloud-body">
+      <div class="cloud-layout">
+        <aside class="cloud-tree" id="cloud-tree" aria-label="文件分组"></aside>
+        <div class="cloud-main">
+          <div class="cloud-toolbar">
+            <input type="text" id="cloud-search" class="cloud-search-input" placeholder="搜索文件名...">
+            <select id="cloud-type-filter" class="cloud-filter-select" title="按文档类型筛选">
+              <option value="">全部类型</option>
+            </select>
+            <select id="cloud-source-filter" class="cloud-filter-select" title="按来源方式筛选">
+              <option value="">全部来源</option>
+              <option value="generated">平台生成</option>
+              <option value="junk">临时文件</option>
+            </select>
+          </div>
+          <div class="cloud-bulk hidden" id="cloud-bulk">
+            <span id="cloud-bulk-count">已选 0 项</span>
+            <button type="button" class="btn-sm danger" id="cloud-bulk-delete">删除所选</button>
+            <button type="button" class="btn-sm" id="cloud-bulk-clear">取消</button>
+          </div>
+          <div class="cloud-table-wrap">
+            <table class="cloud-table">
+              <thead>
+                <tr>
+                  <th class="cloud-check-col"><input type="checkbox" id="cloud-check-all" title="全选当前列表"></th>
+                  <th>文件名</th>
+                  <th>分组</th>
+                  <th>类型</th>
+                  <th>大小</th>
+                  <th>时间</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="cloud-table-body">
+                <tr><td colspan="7" class="loading-text">加载中...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -1570,6 +1598,9 @@
       <button class="hub-nav-item" data-cat="agents" type="button">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>智能体</span>
       </button>
+      <button class="hub-nav-item" data-cat="presets" type="button">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Agent 预设</span>
+      </button>
       <button class="hub-nav-item" data-cat="memory" type="button">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5a4 4 0 0 0-4 4v1a3 3 0 0 0 0 6v1a4 4 0 0 0 8 0v-1a3 3 0 0 0 0-6V9a4 4 0 0 0-4-4z"/><path d="M9 10h6M9 14h6"/></svg><span>记忆</span><i class="hub-dot hidden" id="hub-mem-dot" aria-hidden="true"></i>
       </button>
@@ -1615,10 +1646,33 @@
         <section class="hub-panel" data-panel="secrets"></section>
         <section class="hub-panel" data-panel="skills"></section>
         <section class="hub-panel" data-panel="agents"></section>
+        <section class="hub-panel" data-panel="presets">
+          <div id="preset-page" class="preset-page"></div>
+        </section>
         <section class="hub-panel" data-panel="memory"></section>
         <section class="hub-panel" data-panel="tts"></section>
       </div>
     </section>
+  </div>
+</div>
+
+<!-- Agent 预设详情：模式说明 / 如何使用（示例任务） -->
+<div id="modal-preset-detail" class="modal hidden">
+  <div class="modal-overlay"></div>
+  <div class="modal-content preset-detail">
+    <header class="preset-detail-head">
+      <h3 id="preset-detail-title">标准模式</h3>
+      <button class="btn-icon modal-close" type="button">&times;</button>
+    </header>
+    <p id="preset-detail-sub" class="preset-detail-sub"></p>
+    <div class="preset-tabs" role="tablist">
+      <button class="preset-tab active" data-preset-tab="info" type="button" role="tab">模式说明</button>
+      <button class="preset-tab" data-preset-tab="how" type="button" role="tab">如何使用</button>
+    </div>
+    <div id="preset-detail-body" class="preset-detail-body"></div>
+    <footer class="preset-detail-foot">
+      <button id="preset-detail-default" class="btn-primary" type="button">设为新任务默认</button>
+    </footer>
   </div>
 </div>
 
@@ -1653,6 +1707,7 @@
 <script src="/static/js/21-preview-dock.js"></script>
 <script src="/static/js/12-theme-init.js"></script>
 <script src="/static/js/23-settings-hub.js"></script>
+<script src="/static/js/24-agent-presets.js"></script>
 <script src="/static/js/26-app-network.js"></script>
 </body>
 </html>

@@ -10,7 +10,9 @@ description: 生成各种格式的文档文件，包括 Excel 表格、PDF 文�
 脚本：
 - `save_excel` — Excel 表格，参数：headers（表头）, rows（数据行）, filename, formatting（可选）
 - `save_pdf` — PDF 文档，参数：content, filename, formatting（可选）
-- `save_word` — Word 文档，参数：content, filename, formatting（可选）
+- `save_word` — Word 文档，参数：content, filename, formatting（可选）, verify_against（可选）
+- `compare_docx` — 对照两份 .docx 的排版差异（reference, actual），返回逐项「目标/实际/是否通过」
+
 - `save_ppt` — PPT 演示，参数：content, filename, formatting（可选）
 - `read_text` — 读取本会话已产出的文本文件原文，参数：filename, subdir（可选）。修改已有文件前必须先读
 - `save_text` — 任意文本文件，参数：filename（必须带扩展名，如 页面.html / 报告.md / 数据.csv）, content（完整正文）, subdir（应用名/子目录）。HTML/CSS/JS 会落到工作区的 apps/{subdir}/，同一应用的资源必须用**同一个 subdir**，页面内用 ./style.css、./app.js 相对引用；普通文档落到 files/{subdir}/。
@@ -23,6 +25,8 @@ description: 生成各种格式的文档文件，包括 Excel 表格、PDF 文�
 - 每个标题/正文段落写 `text` 或 `content` 均可；标题还可写 `level`。
 - 表格写 `headers` + `rows`；图片写 `{"type":"image","path":"image_output/xxx.png","width_cm":...}`。
 - `sections` 里不要只放表格和图片：标题/正文必须同时存在。保存后必须检查返回值里的 `[排版提示]`；有「段落缺少 content/text」或「空白文档」就修正后重新保存，不能直接告诉用户文档已完成。
+- **照某个文档的格式排**（用户说「照这个格式」「和原件一致」）时，`save_word` 必须带 `verify_against`（原件路径，如 `uploads/原件.docx`）：保存后会自动对照页边距/纸张/正文字体字号/行距/首行缩进/各级标题字号，返回 `[自检] 16 项中 2 项未通过` 与具体差异。**有未通过项先按差异改，不要声称已完成**；需要单独复查时用 `compare_docx(reference, actual)`。
+- `formatting` 兼容 `profile_docx` 的输出结构：`page.size`、`page.margin_cm`（top/bottom/left/right）、标题段落的 `size_pt` / `bold` / `align`（或 `alignment`）、`first_line_indent_cm`、`line_spacing`（数字即倍数）。不需要手工翻译成另一套字段名。
 
 示例：
 
@@ -38,7 +42,7 @@ description: 生成各种格式的文档文件，包括 Excel 表格、PDF 文�
 
 用户说「改一下 / 调整 / 优化 / 重写」本会话已产出的文件时：
 
-1. 先 `read_text(filename, subdir)` 读取原文件；
+1. 先 `read_text(filename, subdir)` 读取原文件（docx/xlsx/pdf 用 `read_uploaded_document`）；
 2. 在原文基础上改，**用同一个 filename 覆盖保存**（`save_text`），不要新建 `xxx-v2.html`、`xxx-final.html`；
 3. 只有用户明确说「另存为 / 保留原版 / 生成新版本」时才换文件名；
 4. 生成文件类需求必须真正调用 `save_*` 把内容写入文件；不要只在回答里贴源码。

@@ -148,10 +148,18 @@ def _apply_paragraph_format(paragraph, para_spec, base_para=None):
     if para_spec:
         merged.update(para_spec)
 
-    if "alignment" in merged and merged["alignment"] in ALIGNMENT_MAP:
-        paragraph.alignment = ALIGNMENT_MAP[merged["alignment"]]
+    align_val = merged.get("alignment") or merged.get("align")
+    if align_val in ALIGNMENT_MAP:
+        paragraph.alignment = ALIGNMENT_MAP[align_val]
 
     pf = paragraph.paragraph_format
+
+    # 兼容 profile_docx 的扁平写法：first_line_indent_cm 直接给厘米数
+    if merged.get("first_line_indent") is None and merged.get("first_line_indent_cm") is not None:
+        try:
+            pf.first_line_indent = Cm(float(merged["first_line_indent_cm"]))
+        except (TypeError, ValueError):
+            pass
 
     first_line = merged.get("first_line_indent")
     if first_line and isinstance(first_line, dict):
@@ -176,7 +184,9 @@ def _apply_paragraph_format(paragraph, para_spec, base_para=None):
             pf.first_line_indent = Pt(-value)
 
     line_spacing = merged.get("line_spacing")
-    if line_spacing and isinstance(line_spacing, dict):
+    if isinstance(line_spacing, (int, float)) and line_spacing > 0:
+        pf.line_spacing = float(line_spacing)
+    elif line_spacing and isinstance(line_spacing, dict):
         mode = line_spacing.get("mode", "multiple")
         value = line_spacing.get("value", 1.5)
         if mode == "multiple":
@@ -202,10 +212,15 @@ def _setup_page(doc, page_spec):
 
     section = doc.sections[0]
 
-    paper = merged.get("paper_size", "A4")
+    # 兼容两种写法：扁平的 margin_top_cm（本格式化器原口径）与
+    # profile_docx 输出的嵌套 margin_cm / margins_cm（{top,bottom,left,right}），
+    # 以及 size 作为 paper_size 的别名。「解析结果要手工翻译成另一套结构」
+    # 正是之前版式复刻反复对不上的根因之一。
+    paper = merged.get("paper_size") or merged.get("size") or "A4"
     if paper in PAPER_SIZES:
         w, h = PAPER_SIZES[paper]
-        if merged.get("orientation") == "landscape":
+        orient = str(merged.get("orientation") or "").strip().lower()
+        if orient in ("landscape", "横向", "水平"):
             section.orientation = WD_ORIENT.LANDSCAPE
             section.page_width = Cm(h)
             section.page_height = Cm(w)
@@ -214,10 +229,37 @@ def _setup_page(doc, page_spec):
             section.page_width = Cm(w)
             section.page_height = Cm(h)
 
-    section.top_margin = Cm(merged.get("margin_top_cm", 2.54))
-    section.bottom_margin = Cm(merged.get("margin_bottom_cm", 2.54))
-    section.left_margin = Cm(merged.get("margin_left_cm", 3.18))
-    section.right_margin = Cm(merged.get("margin_right_cm", 3.18))
+    spec_page = page_spec if isinstance(page_spec, dict) else {}
+    paper = spec_page.get("paper_size") or spec_page.get("size") or "A4"
+    orient = str(spec_page.get("orientation") or "").strip().lower()
+    if paper in PAPER_SIZES:
+        w, h = PAPER_SIZES[paper]
+        if orient in ("landscape", "横向", "水平"):
+            section.orientation = WD_ORIENT.LANDSCAPE
+            section.page_width = Cm(h)
+            section.page_height = Cm(w)
+        else:
+            section.orientation = WD_ORIENT.PORTRAIT
+            section.page_width = Cm(w)
+            section.page_height = Cm(h)
+
+    _m = spec_page.get("margin_cm") or spec_page.get("margins_cm") or {}
+    if isinstance(_m, (list, tuple)) and len(_m) == 4:
+        _m = {"top": _m[0], "bottom": _m[1], "left": _m[2], "right": _m[3]}
+    if not isinstance(_m, dict):
+        _m = {}
+
+    def _margin(flat_key, mkey, default):
+        if flat_key in spec_page:
+            return spec_page[flat_key]
+        if mkey in _m:
+            return _m[mkey]
+        return default
+
+    section.top_margin = Cm(_margin("margin_top_cm", "top", 2.54))
+    section.bottom_margin = Cm(_margin("margin_bottom_cm", "bottom", 2.54))
+    section.left_margin = Cm(_margin("margin_left_cm", "left", 3.18))
+    section.right_margin = Cm(_margin("margin_right_cm", "right", 3.18))
 
 
 def _setup_header_footer(doc, page_spec):
@@ -286,6 +328,33 @@ def _section_text(section_data):
     return str(section_data.get("text") or "")
 
 
+_FLAT_FONT_KEYS = ("name", "size_pt", "bold", "italic", "underline", "color")
+_FLAT_PARA_KEYS = ("alignment", "align", "first_line_indent", "first_line_indent_cm",
+                   "hanging_indent", "line_spacing", "space_before_pt", "space_after_pt")
+
+
+def _flat_font_spec(section_data):
+    """把 section 顶层的扁平字体字段（size_pt / bold / font: "宋体"）收成字体 spec。"""
+    raw = section_data.get("font")
+    spec = dict(raw) if isinstance(raw, dict) else {}
+    if isinstance(raw, str) and raw.strip():
+        spec.setdefault("name", raw.strip())
+    for k in _FLAT_FONT_KEYS:
+        if k in section_data and k not in spec:
+            spec[k] = section_data[k]
+    return spec
+
+
+def _flat_para_spec(section_data):
+    """把 section 顶层的扁平段落字段（line_spacing / first_line_indent_cm / align）收成段落 spec。"""
+    raw = section_data.get("paragraph")
+    spec = dict(raw) if isinstance(raw, dict) else {}
+    for k in _FLAT_PARA_KEYS:
+        if k in section_data and k not in spec:
+            spec[k] = section_data[k]
+    return spec
+
+
 def _add_heading(doc, section_data, default_font, default_para, warnings):
     """添加标题"""
     level = section_data.get("level", 1)
@@ -295,14 +364,12 @@ def _add_heading(doc, section_data, default_font, default_para, warnings):
         return
     heading = doc.add_heading(content, level=level)
 
-    font_spec = section_data.get("font")
-    para_spec = section_data.get("paragraph")
-
-    if font_spec or para_spec:
-        for run in heading.runs:
-            _apply_font(run, font_spec, default_font)
-        if para_spec:
-            _apply_paragraph_format(heading, para_spec, default_para)
+    font_spec = _flat_font_spec(section_data)
+    para_spec = _flat_para_spec(section_data)
+    for run in heading.runs:
+        _apply_font(run, font_spec, default_font)
+    if para_spec:
+        _apply_paragraph_format(heading, para_spec, default_para)
 
 
 def _add_paragraph(doc, section_data, default_font, default_para, warnings):
@@ -314,8 +381,8 @@ def _add_paragraph(doc, section_data, default_font, default_para, warnings):
         return
 
     p = doc.add_paragraph()
-    font_spec = section_data.get("font")
-    para_spec = section_data.get("paragraph")
+    font_spec = _flat_font_spec(section_data)
+    para_spec = _flat_para_spec(section_data)
 
     if runs and isinstance(runs, list):
         for run_spec in runs:
@@ -497,16 +564,19 @@ def _add_image(doc, section_data, default_para, warnings):
         warnings.append(f"插入图片失败: {str(e)}")
 
 
-def create_word_document(filename, content=None, formatting=None, output_dir=None):
+def create_word_document(filename, content=None, formatting=None, output_dir=None,
+                         verify_against=None):
     """创建格式化 Word 文档
 
     Args:
         filename: 文件名（不含扩展名）
         content: 纯文本内容（formatting 为 None 时使用，向后兼容）
         formatting: 排版描述 JSON 对象
+        verify_against: 可选，参考 .docx 路径（相对工作区或绝对路径）。
+            保存后自动与该文档对照排版指标，把未通过项放进 [自检]。
 
     Returns:
-        str: 结果消息，包含文件路径和可能的警告
+        str: 结果消息，包含文件路径、可能的警告与自检结果
     """
     if output_dir is None:
         output_dir = os.path.join("document_output", "word_output")
@@ -559,4 +629,20 @@ def create_word_document(filename, content=None, formatting=None, output_dir=Non
     result = f"Word文档已成功保存至: {filepath}"
     if warnings:
         result += "\n[排版提示] " + "; ".join(warnings)
+
+    # 目标版式对照：把「目标 vs 实际」的差异直接返回，模型不用再 profile 一遍肉眼比
+    if verify_against:
+        try:
+            from agent.skills.document.doc_profile import verify_docx
+            ref = str(verify_against)
+            if not os.path.isabs(ref):
+                ref = os.path.join(os.getcwd(), ref)
+            if os.path.isfile(ref):
+                report = verify_docx(ref, os.path.abspath(filepath))
+                if report:
+                    result += "\n" + report
+            else:
+                result += f"\n[自检] 跳过：找不到参考文档 {verify_against}"
+        except Exception as e:
+            result += f"\n[自检] 跳过：对照失败 {e}"
     return result

@@ -748,6 +748,77 @@ def init_services():
             _public_id, _session_id),
         risk_level="read",
     )
+    from server.doc_tools import (
+        read_uploaded_document_tool, list_skill_files_tool,
+        read_skill_file_tool, write_skill_file_tool,
+    )
+    from server.ptc import run_ptc_code_tool
+    _reg(
+        name="run_code",
+        desc="【PTC 模式专用】在沙箱里执行一段 Python 程序。程序里 `import omni_tools`，"
+             "用 omni_tools.<工具名>(**kwargs) 调用平台工具（如 omni_tools.web_search(query=...)、"
+             "omni_tools.save_word(filename=..., formatting=...)）。适合循环/条件/批量调用，"
+             "中间数据在程序里筛选聚合，只把最终结论 print 出来。单次最多 80 次工具调用，"
+             "需要审批的工具（终端、安装、插件管理）不可用。",
+        params={"type": "object", "properties": {
+            "code": {"type": "string", "description": "Python 程序正文（会包进 execute() 执行）"},
+            "timeout": {"type": "integer", "description": "执行超时秒数，默认 120，上限 300"},
+        }, "required": ["code"]},
+        fn=lambda code="", timeout=120, _user_id=None, _public_id=None, _session_id=None:
+            run_ptc_code_tool(code, timeout, _user_id, _public_id, _session_id),
+        risk_level="write",
+        require_approval=False,
+        risk_description="在沙箱执行 PTC 程序（工具调用受权限与额度约束）",
+    )
+    _reg(
+        name="read_uploaded_document",
+        desc="读取本会话工作区里的文档正文（docx / xlsx / pdf / pptx / txt / csv），"
+             "支持分页（返回 next_offset）。用户让你「按上传的文件写」「用那份文档的内容」"
+             "或需要核对原文时，先调它读正文——不要凭记忆编内容，也不要因为历史上传"
+             "不在上下文里就声称没有内容。",
+        params={"type": "object", "properties": {
+            "path": {"type": "string", "description": "相对路径，如 uploads/政策原文.docx"},
+            "offset": {"type": "integer", "description": "从第几个字符开始，默认 0"},
+            "max_chars": {"type": "integer", "description": "本次读多少字符，默认 6000，上限 20000"},
+        }, "required": ["path"]},
+        fn=lambda path="", offset=0, max_chars=6000, _public_id=None, _session_id=None:
+            read_uploaded_document_tool(path, offset, max_chars, _public_id, _session_id),
+        risk_level="read",
+    )
+    _reg(
+        name="list_skill_files",
+        desc="列出用户自己的技能目录（技能名 + 每个文件与大小）。改技能前先调它，"
+             "不要用 terminal_run 执行 ls/pwd 去探查。",
+        params={"type": "object", "properties": {
+            "name": {"type": "string", "description": "只看某个技能；留空看全部"},
+        }, "required": []},
+        fn=lambda name="", _user_id=None: list_skill_files_tool(name, _user_id),
+        risk_level="read",
+    )
+    _reg(
+        name="read_skill_file",
+        desc="读取用户技能目录里的单个文本文件（SKILL.md、scripts/*.py）。改脚本前先读。",
+        params={"type": "object", "properties": {
+            "name": {"type": "string", "description": "技能名"},
+            "path": {"type": "string", "description": "技能目录内的相对路径，如 scripts/run.py"},
+        }, "required": ["name", "path"]},
+        fn=lambda name="", path="", _user_id=None: read_skill_file_tool(name, path, _user_id),
+        risk_level="read",
+    )
+    _reg(
+        name="write_skill_file",
+        desc="在用户技能目录里创建/覆盖文件（SKILL.md 或 scripts/*.py），写完立即生效。"
+             "改技能脚本用这个，不要用 terminal_run + cp 往技能目录搬文件。",
+        params={"type": "object", "properties": {
+            "name": {"type": "string", "description": "技能名（小写字母/数字/连字符）"},
+            "path": {"type": "string", "description": "SKILL.md 或 scripts/xxx.py"},
+            "content": {"type": "string", "description": "完整文件内容"},
+        }, "required": ["name", "path", "content"]},
+        fn=lambda name="", path="", content="", _user_id=None, _public_id=None:
+            write_skill_file_tool(name, path, content, _user_id, _public_id),
+        risk_level="write",
+        risk_description="写入你自己的技能目录：{name}/{path}",
+    )
     _reg(
         name="terminal_run",
         desc="在当前会话工作区的交互式 PTY 里执行命令并返回 output/cwd/exit_code。"

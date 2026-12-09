@@ -1,0 +1,187 @@
+/* 27-ui-polish.css — 统一控件度量与留白（参考 Apple HIG 的克制风格）
+ *
+ * 只做「同一类控件长得一样、彼此不压字」这一层，不改配色与信息结构：
+ * - 控件统一高度 36 / 小按钮 32，圆角 10 / 8；
+ * - 技能市场工具条与结果计数之间留出明确间距，工具条本身有分隔线；
+ * - 卡片圆角 12、内边距 16，hover 只做轻微抬起 + 阴影；
+ * - 设置弹窗的导航/标题/内容区留白按 8pt 网格收紧一档。
+ */
+
+/* ===== 技能市场 ===== */
+.skill-hub-panel { gap: 0; }
+
+.skill-hub-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.skill-hub-input {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+}
+
+.skill-hub-bar .skill-mg-select {
+  height: 36px;
+  padding: 0 30px 0 12px;
+  border-radius: 10px;
+}
+
+.skill-hub-bar .btn-sm {
+  height: 36px;
+  min-width: 72px;
+  padding: 0 16px;
+  border-radius: 10px;
+  font-size: var(--fs-base);
+  font-weight: 500;
+}
+
+.skill-hub-status {
+  /* 与工具条之间保留 12px，避免任何主题/缩放下文字贴到控件底边 */
+  padding: 12px 2px 10px;
+  line-height: 1.4;
+}
+
+.skill-hub-list { gap: 12px; }
+
+.skill-hub-card {
+  padding: 16px;
+  gap: 10px;
+  border-radius: 12px;
+  background: var(--surface-sunken);
+}
+
+.skill-hub-card:hover {
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
+  transform: translateY(-1px);
+}
+
+.skill-hub-actions .btn-sm {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 8px;
+}
+
+/* ===== 设置弹窗 ===== */
+.settings-hub .hub-nav {
+  padding: 20px 14px;
+  gap: 2px;
+}
+
+.hub-nav-item {
+  padding: 9px 12px;
+  border-radius: 10px;
+}
+
+.hub-header {
+  padding: 18px 26px 12px;
+}
+
+.hub-stage {
+  padding: 0 26px 26px;
+}
+
+/* ===== 弹窗底部按钮 ===== */
+.modal-footer .btn-cancel,
+.modal-footer .btn-primary,
+.modal-footer .btn-danger {
+  min-height: 36px;
+  padding: 0 16px;
+  border-radius: 10px;
+}
+
+/* ===== 技能卡片：描述固定 3 行，避免被 flex 压到半行截断 ===== */
+.skill-card-desc {
+  flex: 0 0 auto;
+  height: calc(3 * 1.45em);
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
+/* ===== 记忆：每行卡片头之间留出呼吸感，标题不再贴着上一行说明 ===== */
+.mem-card .mem-row { padding: 9px 0; }
+.mem-card > .mem-row:first-child { padding-top: 0; }
+.mem-card > .mem-row:last-child { padding-bottom: 0; }
+.mem-card .mem-row-sub { margin-top: 2px; padding-top: 11px; }
+
+/* ===== MCP：工具条与表单控件统一高度/圆角 ===== */
+.mcp-search {
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 9px;
+}
+.mcp-toolbar-btn {
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+}
+.mcp-field input,
+.mcp-field select {
+  height: 34px;
+  border-radius: 8px;
+}
+.mcp-field { gap: 6px; }
+.mcp-form-grid { gap: 12px 16px; }
+
+/* ===== 通用设置：下拉与其他面板同高 ===== */
+.gs-select {
+  height: 36px;
+  border-radius: 10px;
+  padding: 0 12px;
+}
+.gs-row { padding: 20px 4px; }
+
+/* ===== 全局键盘焦点环（Apple：焦点只在键盘操作时出现） ===== */
+:where(button, [role="button"], a, input, select, textarea, [tabindex]):focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* ===== 按钮：32 / 36 两档，圆角 8 / 10 ===== */
+.btn-sm {
+  height: var(--ctl-h-sm, 32px);
+  padding: 0 12px;
+  border-radius: var(--r-xs, 8px);
+}
+
+.btn-primary {
+  min-height: var(--ctl-h, 36px);
+  padding: 0 18px;
+  border-radius: var(--r-sm, 10px);
+}
+
+.hub-embedded .btn-primary,
+.modal-footer .btn-primary {
+  min-height: var(--ctl-h, 36px);
+}
+
+/* ===== 分段控件：技能 / 模型设置的 tab ===== */
+.skill-tab,
+.config-tab {
+  min-height: var(--ctl-h-sm, 32px);
+  padding: 0 14px;
+  border-radius: var(--r-xs, 8px);
+}
+
+/* ===== 弹窗与设置里的输入控件统一 36 高 ===== */
+.hub-embedded input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+.hub-embedded select,
+#modal-cloud-files input:not([type="checkbox"]):not([type="radio"]),
+#modal-cloud-files select {
+  min-height: var(--ctl-h, 36px);
+  border-radius: var(--r-sm, 10px);
+}
+
+/* 输入卡的文字框不单独画焦点环：焦点高亮由外层 .chat-composer:has(:focus) 承担，
+   否则会在输入卡内部多出一个方框，和外框重叠。 */
+#chat-input:focus-visible,
+.chat-composer textarea:focus-visible {
+  box-shadow: none;
+  outline: none;
+}

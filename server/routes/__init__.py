@@ -19,6 +19,7 @@ from .weather import router as weather_router
 from .avatar import router as avatar_router
 from .mcp import router as mcp_router
 from .agents import router as agents_router
+from .agent_presets import router as agent_presets_router
 from .app_network import router as app_network_router
 from .terminal import router as terminal_router
 from .browser import router as browser_router
@@ -32,4 +33,4 @@ routers = [chat_router, workspaces_router, sessions_router, config_router, model
            upload_router, auth_router, users_router, skill_upload_router, skill_hub_router,
            skill_trust_router, skills_router,
            approval_router, usage_router, audit_router, memory_router, weather_router,
-           avatar_router, mcp_router, app_network_router, terminal_router, browser_router, agents_router]
+           avatar_router, mcp_router, app_network_router, terminal_router, browser_router, agents_router, agent_presets_router]

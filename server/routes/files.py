@@ -124,24 +124,46 @@ _LIBRARY_TEXT_EXTS = {
 }
 
 
-def _recursive_list_library(user_id, project_root):
-    """递归扫描 document_output/{user_id}/ 下所有文件（合并生成文件与上传文件）。"""
+# 工作区里这些目录/文件属于「临时文件」：第三方依赖、构建产物、模型草稿。
+# 平时不出现在文件库主列表里，但**必须能被看到和删除** —— 否则用户永远清不掉
+# 这些垃圾（2026-12-08 反馈：有些垃圾文件删不掉，就是因为列表把它们过滤了）。
+_JUNK_DIR_NAMES = {"vendor", "node_modules", "__pycache__", ".git", ".svn", ".hg",
+                   ".scratch", "_skill_build", "tmp", ".cache", "dist", "build",
+                   "tool_sandbox", ".venv", "venv"}
+_JUNK_FILE_NAMES = {"workspace.json", "deps.json", ".gitignore", ".bash_history"}
+
+
+def _is_junk_rel(parts, fn):
+    if fn in _JUNK_FILE_NAMES or fn.startswith("."):
+        return True
+    return any(p.lower() in _JUNK_DIR_NAMES for p in parts[:-1])
+
+
+def _recursive_list_library(user_id, project_root, include_junk=False):
+    """递归扫描 document_output/{user_id}/ 下的文件。
+
+    include_junk=True 时把「临时文件」（vendor / .scratch / deps.json / 隐藏文件等）
+    也列出来并标 `junk: true`，供文件库的「临时文件」分组查看与清理。
+    默认 False：主列表保持干净，行为与之前一致。
+    """
     root = os.path.join(project_root, OUTPUT_ROOT, str(user_id))
     result = []
     if not os.path.isdir(root):
         return result
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+        dirnames[:] = [d for d in dirnames if include_junk or not d.startswith(".")]
         for fn in filenames:
-            if fn.startswith("."):
+            if fn.startswith(".") and not include_junk:
                 continue
             full = os.path.join(dirpath, fn)
             rel = os.path.relpath(full, root)
             parts = rel.split(os.sep)
             if fn == "workspace.json" or fn == "deps.json":
+                if not include_junk:
+                    continue
+            if "vendor" in parts and not include_junk:
                 continue
-            if "vendor" in parts:
-                continue
+            junk = _is_junk_rel(parts, fn)
             session_id = None
             workspace_id = None
             # v2 工作区：workspaces/{workspace_id}/(apps|files|...)/
@@ -164,7 +186,7 @@ def _recursive_list_library(user_id, project_root):
             # 文件库只放平台产出；用户上传仍在会话气泡/附件接口里，不在这里重复列。
             if source == "upload":
                 continue
-            category = LIBRARY_CATEGORY_LABELS.get(top_dir, top_dir)
+            category = "临时文件" if junk else LIBRARY_CATEGORY_LABELS.get(top_dir, top_dir)
             ext = os.path.splitext(fn)[1].lower().lstrip(".")
             stat = os.stat(full)
             entry = {
@@ -179,6 +201,7 @@ def _recursive_list_library(user_id, project_root):
                 "mtime": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M"),
                 "session_id": session_id,
                 "workspace_id": workspace_id,
+                "junk": junk,
             }
             if os.path.splitext(fn)[1].lower() in _LIBRARY_TEXT_EXTS:
                 try:
@@ -269,7 +292,7 @@ def list_files(request: Request):
 
 @router.get("/library")
 def list_library(request: Request, search: str = Query(""), session_id: str = Query(""),
-                 workspace_id: str = Query("")):
+                 workspace_id: str = Query(""), include_junk: bool = Query(False)):
     """列出用户的统一文件库（合并生成文件与上传文件），支持模糊搜索。
 
     普通用户仅返回自己的文件；管理员返回所有用户的文件（全局监管），
@@ -290,9 +313,9 @@ def list_library(request: Request, search: str = Query(""), session_id: str = Qu
                 dp = os.path.join(root, d)
                 if not os.path.isdir(dp) or d.startswith("."):
                     continue
-                files.extend(_recursive_list_library(d, project_root))
+                files.extend(_recursive_list_library(d, project_root, include_junk))
     else:
-        files = _recursive_list_library(user["public_id"], project_root)
+        files = _recursive_list_library(user["public_id"], project_root, include_junk)
     if workspace_id:
         files = [f for f in files if f.get("workspace_id") == workspace_id]
     elif session_id:
@@ -311,10 +334,41 @@ def list_library(request: Request, search: str = Query(""), session_id: str = Qu
                 return all(tok in haystack for tok in tokens)
             files = [f for f in files if _match(f)]
 
+    _annotate_library_groups(files)
     return {
         "files": files,
         "count": len(files),
     }
+
+
+def _annotate_library_groups(files: list):
+    """给每个文件补 workspace_name / session_title，供文件库按工作区/会话分组显示。
+
+    只按 owner 查一次库再复用；查不到（用户被删）就留空，前端退回显示 id。
+    """
+    from server.database import get_user_by_public_id, list_sessions
+    cache = {}
+    for f in files or []:
+        owner = f.get("owner") or ""
+        maps = cache.get(owner)
+        if maps is None:
+            maps = {"ws": {}, "sess": {}}
+            try:
+                u = get_user_by_public_id(owner)
+                if u:
+                    for sess in list_sessions(u["db_id"]):
+                        wid = sess.get("workspace_id") or sess["id"]
+                        maps["sess"][sess["id"]] = sess.get("title") or ""
+                        if sess.get("workspace_name"):
+                            maps["ws"][wid] = sess["workspace_name"]
+            except Exception:
+                pass
+            cache[owner] = maps
+        wid = f.get("workspace_id") or ""
+        sid = f.get("session_id") or ""
+        f["workspace_name"] = maps["ws"].get(wid) or maps["sess"].get(wid) or ""
+        f["session_title"] = maps["sess"].get(sid) or ""
+    return files
 
 
 @router.post("/rename")
@@ -392,6 +446,45 @@ def download_file(path: str = Query(...), inline: bool = Query(False), request: 
     )
 
 
+_PRUNE_STOP_DIRS = {"document_output", "workspaces", "sessions"}
+
+
+def _prune_empty_dirs(file_path: str):
+    """删文件后把变空的父目录一并收掉（到工作区/会话根为止）。
+
+    只删文件不删目录的话，`.scratch/nd/`、`files/` 这类空壳会一直留着，
+    工作区看起来还是「有垃圾」；但工作区根、会话根与 document_output 本身
+    永远保留，避免把结构删掉。
+    """
+    root = os.path.realpath(os.path.join(get_project_root(), OUTPUT_ROOT))
+    cur = os.path.dirname(os.path.realpath(file_path))
+    while cur.startswith(root + os.sep):
+        if os.path.basename(os.path.dirname(cur)) in _PRUNE_STOP_DIRS:
+            break
+        try:
+            if os.listdir(cur):
+                break
+            os.rmdir(cur)
+        except OSError:
+            break
+        cur = os.path.dirname(cur)
+
+
+def _resolve_deletable(path: str, user: dict, project_root: str) -> str:
+    """把请求里的 path 解析成可删的真实路径；不合法直接抛 HTTPException。"""
+    if not path:
+        raise HTTPException(status_code=400, detail="路径不能为空")
+    full_path = os.path.realpath(os.path.join(project_root, path))
+    root_real = os.path.realpath(project_root)
+    if full_path != root_real and not full_path.startswith(root_real + os.sep):
+        raise HTTPException(status_code=403, detail="禁止删除项目外的文件")
+    if user and not _check_file_access(full_path, project_root, user):
+        raise HTTPException(status_code=403, detail="无权删除此文件")
+    if not os.path.isfile(full_path):
+        raise HTTPException(status_code=404, detail="文件不存在")
+    return full_path
+
+
 @router.delete("")
 def delete_file(path: str = Query(...), request: Request = None):
     user = get_current_user(request) if request else None
@@ -412,7 +505,38 @@ def delete_file(path: str = Query(...), request: Request = None):
         raise HTTPException(status_code=404, detail="文件不存在")
 
     os.remove(full_path)
+    _prune_empty_dirs(full_path)
     return {"success": True, "message": f"文件 '{os.path.basename(full_path)}' 已删除"}
+
+
+@router.post("/delete-batch")
+def delete_files_batch(request: Request, body: dict):
+    """批量删除文件（文件库多选 / 一次清掉整个「临时文件」分组）。
+
+    逐个校验、逐个删，单条失败不影响其它条；返回成功的路径与失败原因，
+    前端据此刷新并提示。上限 500 条，避免一次请求删太久。
+    """
+    user = get_current_user(request)
+    project_root = get_project_root()
+    paths = body.get("paths") if isinstance(body, dict) else None
+    if not isinstance(paths, list) or not paths:
+        raise HTTPException(status_code=400, detail="没有要删除的文件")
+    if len(paths) > 500:
+        raise HTTPException(status_code=400, detail="一次最多删除 500 个文件")
+
+    deleted, failed = [], []
+    for raw in paths:
+        try:
+            full = _resolve_deletable(str(raw or ""), user, project_root)
+            os.remove(full)
+            _prune_empty_dirs(full)
+            deleted.append(raw)
+        except HTTPException as e:
+            failed.append({"path": raw, "reason": e.detail})
+        except OSError as e:
+            failed.append({"path": raw, "reason": f"删除失败：{e.strerror or e}"})
+    return {"deleted": deleted, "failed": failed,
+            "message": f"已删除 {len(deleted)} 个文件" + (f"，{len(failed)} 个失败" if failed else "")}
 
 
 # ===== 预览格式解析辅助函数 =====
@@ -593,6 +717,44 @@ def _extract_zip_entries(full_path):
                 "hint": f"压缩包解析失败：{e}"}
 
 
+def _resolve_workspace_alias(full_path: str) -> str:
+    """旧产出卡片可能记的是 workspaces/{session_id} 别名；别名被摘掉后回落到
+    canonical workspace 目录。先按会话表映射，会话已删则按同一相对路径在
+    该用户的 workspaces/* 下找唯一匹配（同名多份时不猜）。"""
+    try:
+        out_root = os.path.realpath(os.path.join(get_project_root(), OUTPUT_ROOT))
+        rel = os.path.relpath(os.path.realpath(full_path), out_root)
+        parts = rel.split(os.sep)
+        if len(parts) < 4 or parts[1] != "workspaces":
+            return ""
+        public_id, sid = parts[0], parts[2]
+        suffix = parts[3:]
+        # 1) 会话还在：直接映射到它挂载的 workspace
+        try:
+            from server.database import _get_connection
+            row = _get_connection().execute(
+                "SELECT workspace_id FROM sessions WHERE id=?", (sid,)).fetchone()
+        except Exception:
+            row = None
+        if row and row["workspace_id"] and str(row["workspace_id"]) != sid:
+            candidate = os.path.join(out_root, public_id, "workspaces",
+                                     str(row["workspace_id"]), *suffix)
+            if os.path.isfile(candidate):
+                return candidate
+        # 2) 会话已删：在该用户的 workspaces/* 下找唯一同名同相对路径
+        ws_root = os.path.join(out_root, public_id, "workspaces")
+        if not os.path.isdir(ws_root):
+            return ""
+        hits = []
+        for d in os.listdir(ws_root):
+            candidate = os.path.join(ws_root, d, *suffix)
+            if os.path.isfile(candidate):
+                hits.append(candidate)
+        return hits[0] if len(hits) == 1 else ""
+    except Exception:
+        return ""
+
+
 @router.get("/preview")
 def preview_file(path: str = Query(...), request: Request = None):
     user = get_current_user(request) if request else None
@@ -610,7 +772,12 @@ def preview_file(path: str = Query(...), request: Request = None):
         raise HTTPException(status_code=403, detail="无权操作此文件")
 
     if not os.path.isfile(full_path):
-        raise HTTPException(status_code=404, detail="文件不存在")
+        # 兼容历史卡片：workspaces/{sid} 别名被摘掉、但文件还在共享工作区
+        alt = _resolve_workspace_alias(full_path)
+        if alt:
+            full_path = alt
+    if not os.path.isfile(full_path):
+        raise HTTPException(status_code=404, detail="文件不存在或已被清理")
 
     ext = os.path.splitext(full_path)[1].lower()
     basename = os.path.basename(full_path)

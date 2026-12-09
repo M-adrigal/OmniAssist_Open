@@ -22,6 +22,7 @@ const HUB_TITLES = {
   secrets: '个人密钥',
   skills: '技能',
   agents: '智能体',
+  presets: 'Agent 预设',
   memory: '记忆',
   tts: '朗读',
 };
@@ -98,6 +99,8 @@ function switchHubCategory(cat) {
   if (isSkills) {
     if (typeof loadSkills === 'function') loadSkills();
     if (typeof switchSkillTab === 'function') switchSkillTab(cat === 'agents' ? 'agent' : 'system');
+  } else if (cat === 'presets') {
+    if (typeof initAgentPresets === 'function') initAgentPresets();
   } else if (cat === 'general') {
     if (typeof initGeneralSettings === 'function') initGeneralSettings();
   } else if (cat === 'appnet') {
@@ -216,6 +219,13 @@ function initGeneralSettings() {
           </label>
         </div>
         <div class="gs-row">
+          <div class="gs-label"><b>联网搜索</b><span>需要实时信息时自动搜索；关闭后每轮都不调用</span></div>
+          <select id="gs-web-search" class="gs-select">
+            <option value="off">关闭</option>
+            <option value="auto">自动</option>
+          </select>
+        </div>
+        <div class="gs-row">
           <div class="gs-label"><b>外观</b><span>深浅主题，跟随系统时不写死</span></div>
           <div class="gs-theme" id="gs-theme">
             <button type="button" data-theme-mode="light"><span>☀</span>浅色</button>
@@ -241,6 +251,15 @@ function initGeneralSettings() {
         const saved = setDefaultPermissionMode(perm.value);
         perm.value = saved;
         showToast('已保存：新会话默认权限为「' + (PERMISSION_LABELS[saved] || saved) + '」', 'info');
+      });
+    }
+    const webSearch = $('#gs-web-search');
+    if (webSearch) {
+      webSearch.value = state.webSearch === 'auto' ? 'auto' : 'off';
+      webSearch.addEventListener('change', () => {
+        state.webSearch = webSearch.value === 'auto' ? 'auto' : 'off';
+        try { localStorage.setItem('webSearch', state.webSearch); } catch (e) { /* 隐私模式忽略 */ }
+        showToast(state.webSearch === 'auto' ? '联网搜索：自动' : '联网搜索：已关闭', 'info');
       });
     }
     const avatarSwitch = $('#gs-session-avatar');

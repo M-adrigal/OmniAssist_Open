@@ -393,7 +393,6 @@
 .pd-home-copy { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .pd-home-copy b { font-size: var(--fs-lg); font-weight: 600; }
 .pd-home-copy small { font-size: var(--fs-sm); color: var(--text-muted); }
-.pd-home-shortcut { flex: 0 0 auto; font-size: var(--fs-sm); color: var(--text-muted); letter-spacing: 0.04em; }
 
 /* ===== 右侧扩展区：终端 / 浏览器 ===== */
 .pd-tool { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 10px; }

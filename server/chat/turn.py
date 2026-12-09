@@ -163,6 +163,91 @@ def _has_cross_turn_reference(text: str) -> bool:
     return any(sig in t for sig in _CROSS_TURN_SIGNALS)
 
 
+_ENV_COUNT_CAP = 200
+
+
+def _count_files(path: str) -> int:
+    """目录下文件数（不递归子目录，前端/模型只需要量级）。"""
+    n = 0
+    try:
+        with os.scandir(path) as it:
+            for e in it:
+                if n >= _ENV_COUNT_CAP:
+                    break
+                if e.is_file() and not e.name.startswith("."):
+                    n += 1
+                elif e.is_dir() and not e.name.startswith("."):
+                    try:
+                        n += sum(1 for _ in os.scandir(e.path)
+                                 if _.is_file() and not _.name.startswith("."))
+                    except OSError:
+                        pass
+    except OSError:
+        pass
+    return min(n, _ENV_COUNT_CAP)
+
+
+def _build_environment_prompt(pub_id: str, session_id: str, user_id: int) -> str:
+    """工作区环境自述：我在哪、这里有什么、该用什么工具。
+
+    2026-12-08 实测：一个 25 次调用的任务里 15 次是 `ls` / `pwd` / `sed` /
+    `grep` 探查环境，每次都是一轮完整模型调用（3–9 秒）。模型不是不会做，
+    是信息不全只能摸。这里把「工作区路径 / 目录与文件数 / 技能目录 / 直连工具」
+    一次性摆到面前，并明确「不要再用终端探查」。
+    """
+    if not pub_id or not session_id:
+        return ""
+    from agent.session_files import workspace_dir
+    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    ws = workspace_dir(project_root, str(pub_id), str(session_id))
+    rel_ws = f"document_output/{pub_id}/workspaces/{session_id}"
+    lines = ["", "", "【工作区环境】（已为你列好，不要再用 terminal_run 执行 ls / pwd / find / sed 探查）"]
+    lines.append(f"- 根目录：{rel_ws}/（终端与文件工具的当前目录就是它，直接用相对路径）")
+
+    if os.path.isdir(ws):
+        try:
+            entries = sorted(e.name for e in os.scandir(ws) if e.is_dir() and not e.name.startswith("."))
+        except OSError:
+            entries = []
+        dirs = []
+        for name in entries[:12]:
+            n = _count_files(os.path.join(ws, name))
+            if n or name in ("uploads", "files", "apps"):
+                dirs.append(f"{name}/（{n} 个文件）")
+        if dirs:
+            lines.append("- 已有目录：" + "、".join(dirs))
+        if not entries:
+            lines.append("- 目录还是空的")
+    else:
+        lines.append("- 工作区还没建（第一次保存文件时会自动创建）")
+
+    # 用户技能目录：模型改技能时应该直连，不要用终端搬文件
+    skill_names = []
+    try:
+        sroot = os.path.join(project_root, "agent", "skills", "user", str(int(user_id)))
+        if os.path.isdir(sroot):
+            skill_names = sorted(d for d in os.listdir(sroot)
+                                 if not d.startswith(".") and os.path.isdir(os.path.join(sroot, d)))
+    except Exception:
+        pass
+    lines.append(
+        f"- 技能目录：`agent/skills/user/{int(user_id)}/<技能名>/`；已有技能："
+        + ("、".join(skill_names[:10]) if skill_names else "无")
+    )
+
+    lines.append(
+        "- 工具约定：读文档正文用 `read_uploaded_document(path)`（支持分页）；"
+        "看/改技能用 `list_skill_files` / `read_skill_file` / `write_skill_file`；"
+        "看工作区文件用 `list_workspace_files`。**不要用 terminal_run 做这些事**，"
+        "也不要用 `cp` 往技能目录搬脚本。"
+    )
+    lines.append(
+        "- 保存文档后先看返回里的 `[自检]` / `[排版提示]`；有未通过项先按差异修正再回答，"
+        "不要在未通过时说「已完成 / 100% 达标」。"
+    )
+    return "\n".join(lines)
+
+
 def _build_doc_index_prompt(all_names: list, injected: set, on_demand: bool) -> str:
     """构建「会话文档清单」提示词片段。
 

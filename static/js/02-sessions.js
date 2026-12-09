@@ -1056,6 +1056,7 @@ async function switchSession(id) {
     _saveCurrentSessionId();
     renderSessions();
     updateChatTitle();
+  if (typeof updatePresetChip === 'function') updatePresetChip();
     clearAttachedFiles();
     refreshTrustState();
     if (typeof previewDockOnSessionChanged === 'function') previewDockOnSessionChanged();

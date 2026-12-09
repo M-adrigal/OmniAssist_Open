@@ -147,6 +147,29 @@ const OUTPUT_TEXT_EXTS = ['txt','md','csv','json','xml','html','css','js','py','
 // Word / Excel / PPT 走本地组件预览，别再只给「下载」
 const OUTPUT_PREVIEW_EXTS = [...OUTPUT_TEXT_EXTS, 'png','jpg','jpeg','gif','bmp','svg','webp','ico','pdf','docx','xlsx','pptx'];
 
+// 产出卡片只列交付物（与后端 server/chat/files.py::_is_deliverable_output 保持一致）。
+// 后端已过滤实时事件；这里再挡一次是为了历史消息 —— 老会话里存下来的脚本清单
+// 不该在新版本界面里继续刷屏。
+const OUTPUT_DELIVERABLE_EXTS = new Set([
+  'docx','doc','xlsx','xls','pptx','ppt','pdf','odt','ods','odp','rtf','epub',
+  'md','txt','csv','html','htm','zip',
+]);
+const OUTPUT_SKIP_DIRS = new Set([
+  'vendor','node_modules','__pycache__','.git','.svn','.hg','.scratch',
+  '_skill_build','tmp','.cache','.venv','venv','dist','build','tool_sandbox',
+]);
+
+function isDeliverableOutput(f) {
+  const raw = String((f && (f.path || f.name)) || '').replace(/\\/g, '/');
+  const parts = raw.split('/').filter(p => p && p !== '.');
+  if (!parts.length) return false;
+  if (parts.slice(0, -1).some(p => OUTPUT_SKIP_DIRS.has(p.toLowerCase()))) return false;
+  const name = parts[parts.length - 1];
+  if (name.startsWith('.')) return false;
+  const ext = (name.split('.').pop() || '').toLowerCase();
+  return OUTPUT_DELIVERABLE_EXTS.has(ext);
+}
+
 function outputFileIcon(ext) {
   const map = {
     txt:'📄', md:'📝', csv:'📊', json:'🔧', xml:'📄', html:'🌐', css:'🎨', js:'📜', py:'🐍',
@@ -238,7 +261,8 @@ function renderAssistantImages(stream, images) {
 }
 
 function renderOutputFiles(stream, files) {
-  if (!files || files.length === 0) return;
+  files = (files || []).filter(isDeliverableOutput);
+  if (!files.length) return;
   const el = stream.outputFilesEl;
   if (!el) return;
   stream.hasOutputFiles = true;
@@ -1069,6 +1093,8 @@ function handleStreamEvent(stream, parsed) {
   if (parsed.type === 'files_created') {
     renderAssistantImages(stream, parsed.images);
     renderOutputFiles(stream, parsed.files);
+    // 记下本轮主交付物：任务结束时自动展开右侧预览坞给用户看成品
+    if (parsed.files && parsed.files.length) stream.pendingPreview = parsed.files[0];
     // 记录本会话已产出文件：文件名 -> 路径，用于把助手消息中的文件名转成下载链接
     (parsed.files || []).forEach(f => { if (f && f.name && f.path) _sessionFiles.set(f.name, f.path); });
     if (typeof previewDockOnFilesChanged === 'function') previewDockOnFilesChanged(parsed.files);

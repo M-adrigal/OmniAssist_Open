@@ -170,13 +170,13 @@ function previewDockActivate(path) {
   previewDockLoad(tab);
 }
 
-/** 关闭一个标签；关到没有就整坞收起。 */
+/** 关闭一个标签；关到没有就回到工作区文件列表（不收起整坞）。 */
 function previewDockClose(path) {
   const idx = previewDockTabs.findIndex(t => t.path === path);
   if (idx < 0) return;
   previewDockTabs.splice(idx, 1);
   if (!previewDockTabs.length) {
-    previewDockCloseAll();
+    previewDockShowWorkspace();
     return;
   }
   if (previewDockActive === path) {
@@ -195,9 +195,70 @@ function previewDockCloseAll() {
   previewDockHide(root);
 }
 
+/**
+ * 回到「工作区文件」列表并保留侧栏。
+ *
+ * 关闭最后一个标签、点「返回」、按 Esc 关文档都走这里：用户要看到的是
+ * 同一工作区的文件列表，而不是侧栏被关掉、或者跳回首页那一屏入口卡片。
+ */
+function previewDockShowWorkspace() {
+  previewDockBrowserLiveStop();
+  previewDockTerminalStop();
+  previewDockView = 'workspace';
+  previewDockActive = '';
+  const root = previewDockRoot();
+  if (!root) return;
+  previewDockReveal(root);
+  previewDockWorkspaceLoading = true;
+  previewDockWorkspaceFiles = [];
+  previewDockRender();
+  previewDockLoadWorkspace();
+  previewDockAfterLayout();
+}
+
+/**
+ * 任务有产出时自动展开预览坞（用户要求：跑完直接看到成品）。
+ *
+ * 只在坞**关着**的时候自动开：用户已经打开某个文件在看时，不抢他的视图。
+ * 返回是否真的打开了，便于调用方/测试判断。
+ */
+function previewDockAutoOpen(file) {
+  if (!file || !file.path) return false;
+  if (previewDockIsOpen()) return false;
+  return previewDockOpen(file.path, file.name) !== false;
+}
+
+/** 「← 返回」：全屏时先退出全屏；看文档时回到文件列表；已在列表则回首页。 */
+function previewDockBack() {
+  if (previewDockFullscreen) {
+    previewDockExitFullscreen();
+    return;
+  }
+  const root = previewDockRoot();
+  if (!root || !previewDockIsOpen(root)) return;
+  if (previewDockActive || previewDockView !== 'workspace') {
+    previewDockShowWorkspace();
+    return;
+  }
+  previewDockView = 'home';
+  previewDockRender();
+}
+
+/** 返回按钮的显示与文案：看文档/全屏时出现，回到列表后收起。 */
+function previewDockSyncHeader() {
+  const back = $('#preview-dock-back');
+  if (!back) return;
+  const show = previewDockFullscreen || !!previewDockActive;
+  back.classList.toggle('hidden', !show);
+  const label = previewDockFullscreen ? '退出全屏' : '返回文件列表';
+  back.title = label;
+  back.setAttribute('aria-label', label);
+}
+
 function previewDockRender() {
   previewDockRenderTabs();
   previewDockRenderBody();
+  previewDockSyncHeader();
 }
 
 function previewDockRenderTabs() {
@@ -287,11 +348,12 @@ function previewDockToggle() {
 }
 
 function previewDockHomeBody() {
-  const card = (action, icon, title, desc, shortcut) => `
+  // 卡片右侧原来印着 ⌘P / ⌃` / ⌘T 快捷键，但这些组合键并没有绑定任何处理函数，
+  // 印出来只会让人按了没反应；先删掉，等真的实现快捷键再补。
+  const card = (action, icon, title, desc) => `
     <button type="button" class="pd-home-card" data-pd-action="${action}">
       <span class="pd-home-icon">${icon}</span>
       <span class="pd-home-copy"><b>${title}</b><small>${desc}</small></span>
-      <span class="pd-home-shortcut">${shortcut}</span>
     </button>`;
   return `<div class="pd-home">
     <div class="pd-home-logo">
@@ -301,10 +363,10 @@ function previewDockHomeBody() {
       </svg>
     </div>
     <div class="pd-home-list">
-      ${card('workspace', '📁', '工作区文件', '浏览会话工作区的文件', '⌘ P')}
-      ${card('terminal', '&gt;_', '新建终端', '在会话工作区运行命令', '⌃ `')}
-      ${card('browser', '🌐', '浏览器', '浏览网页', '⌘ T')}
-      ${card('more', '▦', '更多工具', '打开设置与工具', '')}
+      ${card('workspace', '📁', '工作区文件', '浏览会话工作区的文件')}
+      ${card('terminal', '&gt;_', '新建终端', '在会话工作区运行命令')}
+      ${card('browser', '🌐', '浏览器', '浏览网页')}
+      ${card('more', '▦', '更多工具', '打开设置与工具')}
     </div>
   </div>`;
 }
@@ -951,8 +1013,7 @@ function previewDockToggleFullscreen() {
   root.classList.toggle('pd-fullscreen', previewDockFullscreen);
   const resizer = $('#preview-dock-resizer');
   if (resizer) resizer.classList.toggle('hidden', previewDockFullscreen);
-  const back = $('#preview-dock-back');
-  if (back) back.classList.toggle('hidden', !previewDockFullscreen);
+  previewDockSyncHeader();
   const btn = $('#preview-dock-fullscreen');
   if (btn) {
     btn.title = previewDockFullscreen ? '退出全屏' : '全屏预览';
@@ -968,8 +1029,7 @@ function previewDockExitFullscreen() {
   if (root) root.classList.remove('pd-fullscreen');
   const resizer = $('#preview-dock-resizer');
   if (resizer && previewDockIsOpen(root)) resizer.classList.remove('hidden');
-  const back = $('#preview-dock-back');
-  if (back) back.classList.add('hidden');
+  previewDockSyncHeader();
   const btn = $('#preview-dock-fullscreen');
   if (btn) {
     btn.title = '全屏预览';
@@ -1317,7 +1377,12 @@ async function previewDockLoad(tab) {
   if (previewDockActive === tab.path) previewDockRenderBody();
   try {
     const res = await fetch('/api/files/preview?path=' + encodeURIComponent(tab.path));
-    if (!res.ok) throw new Error('HTTP ' + res.status);
+    if (!res.ok) {
+      // 后端会带 detail（文件不存在或已被清理）；不要只给用户看裸 HTTP 404
+      let msg = 'HTTP ' + res.status;
+      try { const j = await res.json(); if (j && j.detail) msg = j.detail; } catch (e) { /* 非 JSON */ }
+      throw new Error(msg);
+    }
     tab.data = await res.json();
   } catch (e) {
     tab.error = e && e.message ? e.message : '加载失败';
@@ -1570,7 +1635,7 @@ function previewDockInit() {
   if (dlBtn) dlBtn.addEventListener('click', previewDockDownload);
   if (closeBtn) closeBtn.addEventListener('click', previewDockCloseAll);
   if (fullBtn) fullBtn.addEventListener('click', previewDockToggleFullscreen);
-  if (backBtn) backBtn.addEventListener('click', previewDockExitFullscreen);
+  if (backBtn) backBtn.addEventListener('click', previewDockBack);
   if (toggleBtn) toggleBtn.addEventListener('click', previewDockToggle);
 
   // Esc 关当前标签；有弹窗开着时让弹窗先处理（别和设置面板抢 Esc）

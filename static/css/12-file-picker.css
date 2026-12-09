@@ -70,17 +70,25 @@
   cursor: pointer;
 }
 
+/* 图标方块的基础形态：尺寸由各上下文覆盖，但「怎么画」必须在这里统一。
+   之前这些属性只挂在 .picker-item 下，文件库表格里的 span 退回 inline，
+   width/height 不生效、方块被字母宽度撑开 —— W 比 E 宽一圈、字也不白不加粗。 */
+.picker-file-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  line-height: 1;
+  color: #fff;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
 .picker-item .picker-file-icon {
   width: 30px;
   height: 30px;
   border-radius: 8px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   font-size: var(--fs-xs);
-  font-weight: 700;
-  color: #fff;
-  flex-shrink: 0;
 }
 
 .picker-file-icon.text { background: #34D399; }
@@ -92,7 +100,20 @@
 .picker-file-icon.md { background: #6B7280; }
 .picker-file-icon.png,
 .picker-file-icon.jpg,
-.picker-file-icon.jpeg { background: #8B5CF6; }
+.picker-file-icon.jpeg,
+.picker-file-icon.svg,
+.picker-file-icon.webp,
+.picker-file-icon.gif,
+.picker-file-icon.bmp,
+.picker-file-icon.ico { background: #8B5CF6; }
+/* 其余常见类型也必须有底色：缺一类就是一个没有方块的空字母，看起来像「图标坏了」 */
+.picker-file-icon.html,
+.picker-file-icon.htm { background: #F97316; }
+.picker-file-icon.json { background: #64748B; }
+.picker-file-icon.js { background: #EAB308; }
+.picker-file-icon.py { background: #0EA5E9; }
+.picker-file-icon.xml { background: #94A3B8; }
+.picker-file-icon.zip { background: #64748B; }
 
 .picker-item .picker-file-info {
   flex: 1;

@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
 # 诊断/检查类工具前缀：仅管理员诊断工具 diag_* 算「诊断/检查类」。
 # ⚠️ 注意：run_command / read_file / list_files 是**正常干活的通用工具**，
@@ -63,6 +64,18 @@ DIAGNOSTIC_PREFIXES = ("diag_",)
 # 它们**不参与空转签名判定** —— 模型每轮顺手查一次时间是正常节奏，
 # 参数永远相同，3 轮就够误判成「原地打转」（2026-10-27 调优方案第 3 条）。
 HARMLESS_TOOLS = ("get_datetime", "calculate")
+# 防护 5：连续多轮只做「环境探查」，一次产出都没有。
+# 2026-12-08 实测：25 次调用的任务里 15 次是 ls/pwd/sed/grep 探查，
+# 每次探查都是一轮完整模型调用。这里只认「纯探查命令」，且要求连续 3 轮
+# 都没有新增产出文件才停——搜索代码（grep）不算，避免误杀真实排查。
+PROBE_TOOLS = {"list_workspace_files", "list_skill_files", "read_skill_file"}
+_PROBE_CMD_RE = re.compile(
+    r"^\s*(ls|pwd|find|du|tree|stat|cat|head|tail|sed|wc|echo|which|file|"
+    r"printenv|env)\b", re.I)
+# terminal_run / run_command 里只跑这些命令 → 算探查
+PROBE_CMD_TOOLS = {"terminal_run", "run_command"}
+MAX_PROBE_STREAK = 3
+
 MAX_CONSECUTIVE_FAILURES = 3   # 兼容判据：无失败签名时，任意工具连续失败达此值即停
 MAX_SAME_FAILURES = 3          # 防护 1：同一调用（签名相同）连续失败达此值即停（真死循环）
 MAX_TOTAL_FAILURES = 8         # 防护 1 宽限：失败总次数上限（防轮着换工具失败），有成功或**有产出进展**即清零
@@ -77,6 +90,7 @@ def new_loop_state(seen_files=None) -> dict:
         "total_failures": 0,
         "last_fail_signatures": set(),
         "nonproductive_streak": 0,
+        "probe_streak": 0,
         "seen_files": set(seen_files or ()),
         "diag_prefixes": DIAGNOSTIC_PREFIXES,
         "max_consecutive_failures": MAX_CONSECUTIVE_FAILURES,
@@ -108,10 +122,27 @@ def _call_signature(tool_name: str, args) -> str:
     return f"{tool_name}:{h}"
 
 
+def _is_probe_call(name: str, args) -> bool:
+    """这一调用是不是「纯环境探查」（看一眼，不产出、不改文件）。"""
+    if name in PROBE_TOOLS:
+        return True
+    if name not in PROBE_CMD_TOOLS:
+        return False
+    if not isinstance(args, dict):
+        return False
+    cmds = args.get("commands")
+    if not isinstance(cmds, (list, tuple)):
+        cmds = [args.get("command")] if args.get("command") else []
+    cmds = [str(c).strip() for c in cmds if str(c).strip()]
+    if not cmds:
+        return False
+    return all(_PROBE_CMD_RE.match(c) for c in cmds)
+
+
 def evaluate(state: dict, list_files_fn, iter_failed: bool,
              iter_perm_denied: bool, iter_tool_names,
              iter_signatures=None, iter_fail_signatures=None,
-             iter_perm_signatures=None) -> tuple:
+             iter_perm_signatures=None, iter_tool_args=None) -> tuple:
     """评估本轮迭代后是否应提前结束。
 
     参数：
@@ -126,6 +157,9 @@ def evaluate(state: dict, list_files_fn, iter_failed: bool,
       iter_fail_signatures - 本轮**失败**的调用签名列表。传入时启用防护 1 新判据
                         （同一调用反复失败才算死循环，见模块 docstring）；
                         不传则退回旧判据（任意工具连续失败 N 次）。
+      iter_tool_args   - 本轮的 (工具名, 参数) 列表。传入时启用防护 5：
+                        连续多轮只做 ls/pwd 等环境探查且没有产出 → 先注入提醒，
+                        再继续则停止（避免 15/25 次调用花在摸环境上）。
       iter_perm_signatures - 本轮命中「权限不足」的调用签名列表。传入时启用
                         防护 2 的「一次豁免」：同一签名首次被拒放行（模型可能
                         自己换路子），第 2 次才硬停；不传则退回旧的立即硬停。
@@ -215,6 +249,35 @@ def evaluate(state: dict, list_files_fn, iter_failed: bool,
         state["consecutive_same_failures"] = 0
         state["total_failures"] = 0
         state["last_fail_signatures"] = set()
+
+    # ---- 防护 5：连续多轮只做环境探查（2026-12-08）----
+    # 实测一个 25 次调用的任务里 15 次是 ls/pwd/sed/grep 探查，每次都是一轮
+    # 完整模型调用。连续两轮纯探查就提醒，第三轮还没动手就停，避免继续空耗。
+    if iter_tool_args is not None:
+        _calls = [(str(n), a) for n, a in iter_tool_args if n]
+        _probe_only = bool(_calls) and all(_is_probe_call(n, a) for n, a in _calls)
+        if _probe_only and not made_progress and not iter_failed:
+            state["probe_streak"] = state.get("probe_streak", 0) + 1
+        else:
+            state["probe_streak"] = 0
+
+        if state["probe_streak"] == MAX_PROBE_STREAK - 1:
+            state["nudge"] = (
+                "不要再探查环境了：工作区路径、目录、技能目录和可用工具已经在系统提示里列好。"
+                "直接按已有信息动手：读需要的文件用 read_uploaded_document / read_text，"
+                "改技能用 list_skill_files / read_skill_file / write_skill_file，"
+                "然后产出结果或回答。"
+            )
+            state["guard_events"].append(
+                {"rule": "probe_nudge", "detail": "连续两轮只做环境探查，已注入提醒"})
+        elif state["probe_streak"] >= MAX_PROBE_STREAK:
+            n = state["probe_streak"]
+            state["guard_events"].append(
+                {"rule": "probe_stop", "detail": f"连续 {n} 轮只做环境探查，无产出"})
+            return (f"连续 {n} 轮只查看环境、没有产出，已停止。",
+                    "这几轮我一直在查看环境，没有真正动手，所以先停下来避免空耗。"
+                    "工作区信息已经列在上下文里；直接说「继续」，我会按已有信息产出。"
+                    "如果确实缺某份文件的信息，直接告诉我文件名。")
 
     # 防护 3：重复检测（无害工具不进签名 —— 见 HARMLESS_TOOLS 注释）
     sigs = [s for s in (iter_signatures or [])

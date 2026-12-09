@@ -110,7 +110,7 @@ from server.chat.tasks import (
     remove_running_task, set_running_task,
 )
 from server.chat.turn import (
-    _build_doc_index_prompt, _build_skill_context, _build_upload_index_prompt,
+    _build_doc_index_prompt, _build_environment_prompt, _build_skill_context, _build_upload_index_prompt,
     _collect_selected_agents,
     _collect_selected_skills, _context_messages, _filter_disabled_tools,
     _focus_skill_names, _get_disabled_skills, _is_admin_user,
@@ -363,6 +363,11 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
     pub_id = public_id if public_id is not None else user_id
     set_context(user_id=user_id, session_id=session_id)
 
+    # Agent 预设：标准模式（直接给工具）/ PTC 模式（只给 run_code，程序里调工具）
+    from server.agent_presets import resolve_preset
+    _preset = resolve_preset(user_id, session_id)
+    logger.info(f"[PRESET] {_preset['id']} (user={user_id}, session={session_id or '-'})")
+
     # ---- 需求分诊（确定性规则，零模型调用）----
     # 判断结果硬决定本轮工具集（见下方 _select_tools_by_verdict），不再只是
     # 一句「供参考」的软提示。旧实现为分诊多调一次大模型、慢 1–3 秒，且结果
@@ -386,6 +391,7 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
         session_id, user_id, "start",
         message_len=len(message),
         web_search=web_search,
+        preset=_preset["id"],
     )
 
 
@@ -686,6 +692,14 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                 "同一会话的多个应用要明显不同。生成后可以一句话说明选了什么视觉方向。\n"
             )
         system_prompt += _build_existing_output_files_prompt(pub_id, session_id)
+        # 工作区环境自述：路径/目录/技能目录/工具约定一次讲清，
+        # 避免模型用终端一条条 ls/pwd 探查（每次探查都是一轮模型调用）。
+        try:
+            system_prompt += _build_environment_prompt(pub_id, session_id, user_id)
+        except Exception as _env_err:
+            logger.warning(f"[ENV] 环境自述生成失败（不影响对话）: {_env_err}")
+        if _preset.get("prompt"):
+            system_prompt += _preset["prompt"]
 
         # MCP 规则按需注入（改动3）：这 6 条每轮都发要 ~580 字符，哪怕只是问「你好」。
         # 只有分诊判为外部平台类，或用户消息里真的提到接入/密钥/服务清单时才注入。
@@ -1047,6 +1061,24 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
             _select_tools_by_verdict, message, _verdict, _all_specs,
             _force_tools, _is_admin,
         )
+        if _preset.get("tool_mode") != "run_code":
+            # run_code 是 PTC 专用；标准模式不下发，避免模型绕开普通工具直接写代码。
+            tool_specs = [sp for sp in tool_specs
+                          if sp.get("function", {}).get("name") != "run_code"]
+        if _preset.get("tool_mode") == "run_code":
+            _before = len(tool_specs)
+            tool_specs = [sp for sp in tool_specs
+                          if sp.get("function", {}).get("name") == "run_code"]
+            if not tool_specs:
+                # 注册表里没找到 run_code（理论上不该发生）：退回标准模式工具集，
+                # 并在日志里留痕，避免 PTC 用户拿到空工具集直接胡编。
+                logger.error("[PRESET] PTC 模式未找到 run_code，回退标准工具集")
+                tool_specs = await _run_sync(
+                    _select_tools_by_verdict, message, _verdict, _all_specs,
+                    _force_tools, _is_admin,
+                )
+            else:
+                logger.info(f"[PRESET] PTC 工具集 {_before} → 1 (run_code)")
         logger.info(
             f"[ROUTER] 工具集 {len(_all_specs)} → {len(tool_specs)} "
             f"(user={user_id}, 强制保留 {len(_force_tools)})"
@@ -1143,15 +1175,25 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                 _iter_signatures: list = []  # 本轮每次调用的签名（工具名+参数哈希），空转检测用
                 _iter_fail_signatures: list = []  # 本轮失败调用的签名，loop_guard 判"同一操作反复失败"用
                 _iter_perm_signatures: list = []  # 本轮命中「权限不足」的签名，判"同一权限错误"用
+                _iter_tool_args: list = []       # 本轮 (工具名, 参数)，判「只探查不产出」用
                 _iter_failed = False         # 本轮是否有工具报错
                 _iter_perm_denied = False    # 本轮是否出现“权限不足”
 
                 try:
-                    # 防御：工具返回结果过长可能触发上游 413，发送前对 role=tool 内容做硬性截断
-                    for _m in chat_messages:
-                        if _m.get("role") == "tool" and isinstance(_m.get("content"), str) and len(_m["content"]) > 4000:
-                            _orig_len = len(_m["content"])
-                            _m["content"] = _m["content"][:4000] + f"\n... [工具输出过长已截断，原长 {_orig_len} 字符]"
+                    # 防御：工具返回结果过长可能触发上游 413，发送前对 role=tool 内容做硬性截断。
+                    # 同时压缩「较早轮次」的工具结果：只保留最近 6 条完整，更早的截到
+                    # 800 字符 —— 上下文从 21k 涨到 47k 的主因就是历史工具输出全量重发。
+                    _tool_idxs = [i for i, _m in enumerate(chat_messages) if _m.get("role") == "tool"]
+                    _keep_full = set(_tool_idxs[-6:])
+                    for _i in _tool_idxs:
+                        _m = chat_messages[_i]
+                        _c = _m.get("content")
+                        if not isinstance(_c, str):
+                            continue
+                        _lim = 4000 if _i in _keep_full else 800
+                        if len(_c) > _lim:
+                            _orig_len = len(_c)
+                            _m["content"] = _c[:_lim] + f"\n... [工具输出过长已截断，原长 {_orig_len} 字符；需要原文请重新读取]"
 
                     async for chunk in _stream_llm_async(llm, chat_messages, tool_specs, api_params):
                         if chunk.get("reasoning_content"):
@@ -1625,6 +1667,7 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
 
                     # 记录本轮事实（实际决策在迭代末尾统一做，避免按工具名计数失效）
                     _iter_tool_names.add(r["name"])
+                    _iter_tool_args.append((r["name"], r.get("arguments")))
                     if r["error"]:
                         _iter_failed = True
                         _iter_fail_signatures.append(
@@ -1644,8 +1687,19 @@ async def _stream_chat(message: str, session_id: str = None, web_search: str = "
                     _loop_state, partial(_snapshot_output_files, pub_id, session_id),
                     _iter_failed, _iter_perm_denied, _iter_tool_names,
                     _iter_signatures, _iter_fail_signatures,
-                    _iter_perm_signatures,
+                    _iter_perm_signatures, _iter_tool_args,
                 )
+                # 防护 5 的「先提醒」：把提示作为系统消息塞回本轮上下文，
+                # 不中断任务，让模型下一轮直接动手而不是继续 ls/pwd。
+                _guard_nudge = _loop_state.pop("nudge", None)
+                if _guard_nudge:
+                    # 挂在最后一条工具结果里，而不是新增 system 消息：
+                    # 部分 OpenAI 兼容网关只接受开头一条 system，中途插入会 400。
+                    _nudge = "\n\n【系统提醒】" + _guard_nudge
+                    if chat_messages and chat_messages[-1].get("role") == "tool":
+                        chat_messages[-1]["content"] = (chat_messages[-1].get("content") or "") + _nudge
+                    else:
+                        chat_messages.append({"role": "user", "content": _guard_nudge})
                 # 防护触发/豁免事件落审计（豁免不中断任务，但没有记录就永远调不了参）
                 _new_events = _loop_state.get("guard_events", [])[_guard_events_sent:]
                 _guard_events_sent = len(_loop_state.get("guard_events", []))
