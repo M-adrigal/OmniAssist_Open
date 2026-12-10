@@ -3,7 +3,7 @@
 自托管的多用户 AI Agent。能力按技能扩展：每个技能是一个文件夹（`SKILL.md` + `scripts/*.py`），
 模型按需调用其中的脚本；脚本在每用户独立的 venv 与子进程里执行，敏感操作先经审批。
 
-当前版本：`v2.6.4`，变更见 [`CHANGELOG.md`](CHANGELOG.md)。
+当前版本：`v2.6.5`，变更见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 ## 文档索引
 

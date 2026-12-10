@@ -18,6 +18,8 @@ import re
 import shutil
 import subprocess
 import time
+import urllib.error
+import urllib.request
 
 from agent.logger import get_logger
 
@@ -29,6 +31,8 @@ LIST_URL = HUB_BASE
 # 分类分组的 12 组、约 992 条。前端 axios 的 baseURL 是 /developer，
 # 请求一律 instance.post，所以这里是 POST 不是 GET。
 API_LIST_URL = "https://cloud.tencent.com/developer/api/mcp/list"
+# 详情页是 Next.js + JS 挑战；同一份数据有 POST 接口，别再依赖 curl 解挑战。
+DETAIL_API_URL = "https://cloud.tencent.com/developer/api/mcp/detail"
 DETAIL_URL = HUB_BASE + "/server/{mcp_id}"
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
       "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36")
@@ -105,18 +109,31 @@ def _normalize_item(raw: dict, group_name: str = "") -> dict:
 
 
 def _post_json(url: str, payload: dict) -> str:
-    """用 curl 发 POST JSON（和 _fetch 同理：curl 的 TLS 指纹能过反爬）。"""
-    curl = shutil.which("curl")
-    if not curl:
-        raise RuntimeError("这台机器上没有 curl，无法读取 MCP 广场")
-    cmd = [curl, "-fsSL", "-m", str(_TIMEOUT), "-A", UA,
-           "-H", "Content-Type: application/json", "-X", "POST",
-           "-d", json.dumps(payload), url]
-    proc = subprocess.run(cmd, capture_output=True, timeout=_TIMEOUT + 5)
-    if proc.returncode != 0:
-        tail = (proc.stderr or b"").decode("utf-8", errors="replace").strip()[:150]
-        raise RuntimeError(f"读取列表失败：{tail or '网络不通'}")
-    return proc.stdout.decode("utf-8", errors="replace")
+    """POST JSON 到广场接口。
+
+    以前走 curl 子进程（TLS 指纹能过反爬），但服务器镜像不一定带 curl，
+    于是把整个 MCP 广场判成不可用。列表与详情都有普通 JSON 接口，用标准库
+    直接请求即可，不再依赖系统二进制。
+    """
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=body, method="POST",
+        headers={
+            "User-Agent": UA,
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/plain, */*",
+            "Referer": HUB_BASE,
+            "Origin": "https://cloud.tencent.com",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
+            return resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        tail = (e.read() or b"")[:150].decode("utf-8", "replace").strip()
+        raise RuntimeError(f"读取失败：HTTP {e.code} {tail or ''}".strip())
+    except Exception as e:
+        raise RuntimeError(f"读取失败：{type(e).__name__}: {str(e)[:150]}")
 
 
 def _load_from_api() -> list:
@@ -214,7 +231,7 @@ def categories() -> dict:
 
 
 def detail(mcp_id: int) -> dict:
-    """读详情页，返回服务简介 + README 原文（供前端走现有的「粘贴配置」通道）。"""
+    """读详情接口，返回服务简介 + README 原文（供前端走现有的「粘贴配置」通道）。"""
     try:
         mcp_id = int(mcp_id)
     except (TypeError, ValueError):
@@ -228,12 +245,11 @@ def detail(mcp_id: int) -> dict:
         return {"ok": True, **cached["data"]}
 
     try:
-        html = _fetch(DETAIL_URL.format(mcp_id=mcp_id), cookie=_bot_cookies())
-        data = _next_data(html)
-        d = ((data.get("props") or {}).get("pageProps") or {}).get("detail") or {}
-        if not d:
-            raise ValueError("详情页没有内容")
-        readme = d.get("readme") or ""
+        raw = json.loads(_post_json(DETAIL_API_URL, {"mcpId": mcp_id}))
+        d = raw.get("data") if isinstance(raw.get("data"), dict) else raw
+        if not isinstance(d, dict) or not (d.get("mcpName") or d.get("title") or d.get("readme")):
+            raise ValueError("详情接口没有内容")
+        readme = d.get("readme") or d.get("rawReadme") or ""
         if len(readme) > 200000:
             readme = readme[:200000]
         payload = {
@@ -246,9 +262,23 @@ def detail(mcp_id: int) -> dict:
         _detail_cache[mcp_id] = {"at": now, "data": payload}
         return {"ok": True, **payload}
     except Exception as e:
-        msg = str(e)[:200]
-        logger.warning(f"抓取 MCP 广场详情 {mcp_id} 失败：{msg}")
-        return {"ok": False, "error": msg}
+        # 接口失败时再退回详情页（有 curl 的环境仍可解 JS 挑战），不让功能直接消失
+        try:
+            html = _fetch(DETAIL_URL.format(mcp_id=mcp_id), cookie=_bot_cookies())
+            data = _next_data(html)
+            d = ((data.get("props") or {}).get("pageProps") or {}).get("detail") or {}
+            if not d:
+                raise ValueError("详情页没有内容")
+            readme = (d.get("readme") or "")[:200000]
+            payload = {"id": mcp_id, "name": d.get("mcpName") or "",
+                       "title": d.get("title") or "", "summary": d.get("abstract") or "",
+                       "readme": readme}
+            _detail_cache[mcp_id] = {"at": now, "data": payload}
+            return {"ok": True, **payload}
+        except Exception:
+            msg = str(e)[:200]
+            logger.warning(f"抓取 MCP 广场详情 {mcp_id} 失败：{msg}")
+            return {"ok": False, "error": msg}
 
 
 # ===== 图标代理 =====
@@ -285,15 +315,17 @@ def icon(mcp_id: int) -> dict:
                 host == h or host.endswith("." + h) for h in _ICON_HOSTS):
             return {"ok": False, "error": "图标地址不在白名单内"}
 
-        curl = shutil.which("curl")
-        if not curl:
-            return {"ok": False, "error": "这台机器上没有 curl"}
-        # 让对方吐出 MIME，同时限制大小（图标不该超过 1MB）
-        cmd = [curl, "-fsSL", "-m", "10", "-A", UA, "-H",
-               "Referer: https://cloud.tencent.com/", url]
-        proc = subprocess.run(cmd, capture_output=True, timeout=15)
-        body = proc.stdout or b""
-        if proc.returncode != 0 or not body or len(body) > 1024 * 1024:
+        req = urllib.request.Request(url, headers={
+            "User-Agent": UA,
+            "Referer": "https://cloud.tencent.com/",
+            "Accept": "image/avif,image/webp,image/png,image/*,*/*;q=0.8",
+        })
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                body = resp.read(1024 * 1024 + 1)
+        except Exception:
+            return {"ok": False, "error": "图标抓取失败"}
+        if not body or len(body) > 1024 * 1024:
             return {"ok": False, "error": "图标抓取失败"}
         ctype = b"image/png"
         if body[:8] == b"\x89PNG\r\n\x1a\n":
