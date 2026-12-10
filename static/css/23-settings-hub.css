@@ -206,7 +206,7 @@ body:has(#modal-settings-hub:not(.hidden)) .btn-model { z-index: 179; }
 .hub-panel .hub-embedded .skill-card-grid {
   /* 设置页舞台宽度会随视口变化：用自适应列宽，窄屏至少保证一张可读卡片，
      不再固定 4 列把卡片压成 97px。 */
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
 }
 @media (max-width: 680px) {
   .hub-panel .hub-embedded .skill-card-grid { grid-template-columns: 1fr; }

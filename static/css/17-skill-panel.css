@@ -679,7 +679,7 @@
 
 /* ===== Skill 卡片 v2：自适应列宽 / 操作区固定底部 ===== */
 .skill-card-grid {
-  grid-template-columns: repeat(auto-fit, minmax(245px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(245px, 1fr));
   gap: 14px;
 }
 .skill-card {
@@ -730,10 +730,10 @@
 }
 .skill-trust-revoke { color: var(--danger, #c62828); }
 @media (max-width: 820px) {
-  .skill-card-grid { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+  .skill-card-grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
 }
 @media (max-width: 680px) {
-  .skill-card-grid { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+  .skill-card-grid { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
 }
 
 /* ===== 技能市场（SkillHub） ===== */
